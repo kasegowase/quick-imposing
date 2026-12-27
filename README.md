@@ -1,0 +1,53 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="Quick Imposing" width="100%">
+</p>
+
+Aplikasi imposisi PDF untuk percetakan, ditulis dengan Rust.
+
+## Fitur
+
+- **Susunan:** N-Up, Step & Repeat, Saddle Stitch, Perfect Bound, Cut & Stack
+- **Jilid:** katern lipat, pisah cover, tebal punggung, kompensasi creep
+- **Bleed:** dari file (ada deteksi otomatis), perbesar, atau mirror
+- **Tanda cetak:** crop mark, tanda registrasi, color bar, nama file
+- **Tools:** hitungan bahan, preset, ukuran kertas sendiri, 5 tema, Indonesia/English
+
+## Cara install (Linux 64-bit)
+
+1. Buka halaman **Releases**, lalu download `Quick_Imposing-x86_64.AppImage`.
+2. Jadikan bisa dijalankan, lalu buka:
+
+```bash
+cd ~/Downloads
+chmod +x Quick_Imposing-x86_64.AppImage
+./Quick_Imposing-x86_64.AppImage
+```
+
+Bisa juga lewat file manager: klik kanan, **Properties**, centang izin eksekusi, lalu klik dua kali.
+
+Yang dibutuhkan sistem: GTK 3 dan FUSE (biasanya sudah ada). Kalau muncul error soal FUSE, jalankan dengan:
+
+```bash
+./Quick_Imposing-x86_64.AppImage --appimage-extract-and-run
+```
+
+## Build sendiri
+
+Butuh Rust, compiler C, GTK 3, dan `curl`.
+
+```bash
+# library untuk preview PDF
+mkdir -p ~/.local/lib/quick-imposing
+curl -L https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-x64.tgz \
+  | tar -xz -C /tmp lib/libpdfium.so
+cp /tmp/lib/libpdfium.so ~/.local/lib/quick-imposing/
+
+cargo run --release              # jalankan
+bash packaging/build-appimage.sh # bikin AppImage dan pasang ke menu
+```
+
+## Catatan
+
+Sebelum produksi, cetak satu dummy dulu dan cek urutan halaman serta ukurannya.
+
+Preview memakai [PDFium](https://pdfium.googlesource.com/pdfium/).
