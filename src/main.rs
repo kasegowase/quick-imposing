@@ -194,13 +194,18 @@ fn to_xobject(doc: &mut Document, page: ObjectId) -> Res<Page> {
     let resources = inherited(doc, page, b"Resources")
         .unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
     let content = doc.get_page_content(page)?;
-    let dict = dictionary! {
+    let group = doc.get_dictionary(page)?.get(b"Group").ok().cloned();
+    let mut dict = dictionary! {
         "Type" => "XObject",
         "Subtype" => "Form",
         "BBox" => vec![x0.into(), y0.into(), x1.into(), y1.into()],
         "Matrix" => m.iter().map(|&v| Object::from(v)).collect::<Vec<_>>(),
         "Resources" => resources,
     };
+    // tanpa ini transparansi dan blend mode bisa berubah warnanya
+    if let Some(group) = group {
+        dict.set("Group", group);
+    }
     let id = doc.add_object(Stream::new(dict, content));
     Ok(Page { id, w, h })
 }
@@ -410,7 +415,19 @@ fn write(mut doc: Document, sheets: Vec<Sheet>, w: f32, h: f32, path: &str) -> R
     doc.objects.insert(root, Object::Dictionary(dictionary! {
         "Type" => "Pages", "Kids" => kids, "Count" => count,
     }));
-    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+    let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => root };
+    if let Ok(old) = doc.catalog() {
+        for key in ["OutputIntents", "OCProperties"] {
+            if let Ok(value) = old.get(key.as_bytes()) {
+                catalog.set(key, value.clone());
+            }
+        }
+    }
+    let catalog = doc.add_object(catalog);
+    // sisa daftar isi file asal: kalau ikut tersimpan, hasilnya dianggap rusak
+    for key in ["Prev", "XRefStm", "Type", "W", "Index", "Filter", "DecodeParms", "Length"] {
+        doc.trailer.remove(key.as_bytes());
+    }
     doc.trailer.set("Root", catalog);
     doc.prune_objects();
     doc.compress();
@@ -471,5 +488,50 @@ fn run(mode: Mode) -> Res<()> {
             let kind = if repeat { Kind::Repeat } else if stack { Kind::Stack } else { Kind::Nup };
             impose(&input, &output, kind, cols, rows, gap, o)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_bersih_dan_lengkap() {
+        let file = |name: &str| {
+            std::env::temp_dir().join(format!("qi-{name}-{}.pdf", std::process::id()))
+                .to_string_lossy().into_owned()
+        };
+        let (input, output) = (file("asal"), file("hasil"));
+        let mut doc = Document::with_version("1.5");
+        let pages = doc.new_object_id();
+        let content = doc.add_object(Stream::new(Dictionary::new(), b"0 0 10 10 re f".to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => content,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Group" => dictionary! { "S" => "Transparency" },
+        });
+        doc.objects.insert(pages, Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+        }));
+        let catalog = doc.add_object(dictionary! {
+            "Type" => "Catalog", "Pages" => pages,
+            "OutputIntents" => Vec::<Object>::new(), "OCProperties" => Dictionary::new(),
+        });
+        doc.trailer.set("Root", catalog);
+        doc.save(&input).unwrap();
+
+        let (mut doc, loaded) = load(&input).unwrap();
+        doc.trailer.set("Prev", 978266); // meniru file yang pernah disimpan bertahap
+        let mut sheet = Sheet::default();
+        sheet.xobjects.set("P", loaded[0].id);
+        write(doc, vec![sheet], 200.0, 200.0, &output).unwrap();
+
+        let bytes = std::fs::read(&output).unwrap();
+        assert!(!bytes.windows(5).any(|w| w == b"/Prev"));
+        let result = Document::load(&output).unwrap();
+        let catalog = result.catalog().unwrap();
+        assert!(catalog.has(b"OutputIntents") && catalog.has(b"OCProperties"));
+        assert!(result.objects.values().any(|o| matches!(o, Object::Stream(s) if s.dict.has(b"Group"))));
+        let _ = (std::fs::remove_file(input), std::fs::remove_file(output));
     }
 }
