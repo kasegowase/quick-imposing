@@ -2,20 +2,22 @@
   <img src="docs/logo.svg" alt="Quick Imposing" width="100%">
 </p>
 
-Aplikasi imposisi PDF untuk percetakan, ditulis dengan Rust.
+<p align="center"><b>English</b> | <a href="README.id.md">Bahasa Indonesia</a></p>
 
-## Fitur
+A PDF imposition app for print shops, written in Rust.
 
-- **Susunan:** N-Up, Step & Repeat, Saddle Stitch, Perfect Bound, Cut & Stack
-- **Jilid:** katern lipat, pisah cover, tebal punggung, kompensasi creep
-- **Bleed:** dari file (ada deteksi otomatis), perbesar, atau mirror
-- **Tanda cetak:** crop mark, tanda registrasi, color bar, nama file
-- **Tools:** hitungan bahan, preset, ukuran kertas sendiri, 5 tema, Indonesia/English
+## Features
 
-## Cara install (Linux 64-bit)
+- **Layouts:** N-Up, Step & Repeat, Saddle Stitch, Perfect Bound, Cut & Stack
+- **Binding:** folded signatures, separate cover, spine width, creep compensation
+- **Bleed:** from the file (with auto detection), enlarge, or mirror
+- **Print marks:** crop marks, registration marks, color bar, file name
+- **Tools:** paper estimate, presets, custom sizes, 5 themes, Indonesian/English
 
-1. Buka halaman **Releases**, lalu download `Quick_Imposing-x86_64.AppImage`.
-2. Jadikan bisa dijalankan, lalu buka:
+## Install (Linux 64-bit)
+
+1. Open the **Releases** page and download `Quick_Imposing-x86_64.AppImage`.
+2. Make it executable, then run it:
 
 ```bash
 cd ~/Downloads
@@ -23,39 +25,39 @@ chmod +x Quick_Imposing-x86_64.AppImage
 ./Quick_Imposing-x86_64.AppImage
 ```
 
-Bisa juga lewat file manager: klik kanan, **Properties**, centang izin eksekusi, lalu klik dua kali.
+You can also do this in your file manager: right-click, **Properties**, allow executing, then double-click.
 
-Yang dibutuhkan sistem: GTK 3 dan FUSE (biasanya sudah ada). Kalau muncul error soal FUSE, jalankan dengan:
+Requirements: GTK 3 and FUSE (usually already installed). If you get a FUSE error, run:
 
 ```bash
 ./Quick_Imposing-x86_64.AppImage --appimage-extract-and-run
 ```
 
-## Cara install (Windows 64-bit)
+## Install (Windows 64-bit)
 
-1. Buka halaman **Releases**, lalu download `Quick_Imposing-windows-x64.zip`.
-2. Klik kanan, **Extract All**.
-3. Buka folder hasilnya, klik dua kali `quick-imposing.exe`. Biarkan `pdfium.dll` di folder yang sama.
+1. Open the **Releases** page and download `Quick_Imposing-windows-x64.zip`.
+2. Right-click it and choose **Extract All**.
+3. Open the extracted folder and double-click `quick-imposing.exe`. Keep `pdfium.dll` in the same folder.
 
-Aplikasinya belum ditandatangani, jadi Windows bisa menampilkan peringatan SmartScreen. Pilih **More info**, lalu **Run anyway**.
+The app is not code-signed, so Windows may show a SmartScreen warning. Choose **More info**, then **Run anyway**.
 
-## Build sendiri
+## Build from source (Linux)
 
-Butuh Rust, compiler C, GTK 3, dan `curl`.
+You need Rust, a C compiler, GTK 3, and `curl`.
 
 ```bash
-# library untuk preview PDF
+# library used for the PDF preview
 mkdir -p ~/.local/lib/quick-imposing
 curl -L https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-x64.tgz \
   | tar -xz -C /tmp lib/libpdfium.so
 cp /tmp/lib/libpdfium.so ~/.local/lib/quick-imposing/
 
-cargo run --release              # jalankan
-bash packaging/build-appimage.sh # bikin AppImage dan pasang ke menu
+cargo run --release              # run
+bash packaging/build-appimage.sh # build the AppImage and add it to the app menu
 ```
 
-## Catatan
+## Note
 
-Sebelum produksi, cetak satu dummy dulu dan cek urutan halaman serta ukurannya.
+Before a production run, print one dummy and check the page order and sizes.
 
-Preview memakai [PDFium](https://pdfium.googlesource.com/pdfium/).
+The preview uses [PDFium](https://pdfium.googlesource.com/pdfium/).
