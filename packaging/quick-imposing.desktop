@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Quick Imposing
+Comment=Imposisi PDF untuk percetakan
+Exec=imposisi
+Icon=quick-imposing
+Categories=Graphics;
+Terminal=false
+StartupWMClass=quick-imposing

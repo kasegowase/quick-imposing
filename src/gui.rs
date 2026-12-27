@@ -1225,7 +1225,7 @@ impl eframe::App for App {
 
 pub fn start() -> Res<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 700.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 700.0]).with_app_id("quick-imposing"),
         ..Default::default()
     };
     eframe::run_native("Quick Imposing", options, Box::new(|cc| {
