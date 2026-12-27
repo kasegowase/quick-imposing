@@ -31,6 +31,14 @@ Yang dibutuhkan sistem: GTK 3 dan FUSE (biasanya sudah ada). Kalau muncul error 
 ./Quick_Imposing-x86_64.AppImage --appimage-extract-and-run
 ```
 
+## Cara install (Windows 64-bit)
+
+1. Buka halaman **Releases**, lalu download `Quick_Imposing-windows-x64.zip`.
+2. Klik kanan, **Extract All**.
+3. Buka folder hasilnya, klik dua kali `quick-imposing.exe`. Biarkan `pdfium.dll` di folder yang sama.
+
+Aplikasinya belum ditandatangani, jadi Windows bisa menampilkan peringatan SmartScreen. Pilih **More info**, lalu **Run anyway**.
+
 ## Build sendiri
 
 Butuh Rust, compiler C, GTK 3, dan `curl`.

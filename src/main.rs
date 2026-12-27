@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use clap::{Args, Parser, Subcommand};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use std::error::Error;

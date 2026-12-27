@@ -15,6 +15,11 @@ install -m755 target/release/imposisi "$APPDIR/usr/bin/imposisi"
 cp "$PDFIUM" "$APPDIR/usr/bin/lib/"
 cp packaging/quick-imposing.desktop packaging/quick-imposing.svg "$APPDIR/"
 ln -s usr/bin/imposisi "$APPDIR/AppRun"
+# ikon PNG untuk .DirIcon
+if command -v rsvg-convert >/dev/null; then
+    rsvg-convert -w 256 -h 256 packaging/quick-imposing.svg -o "$APPDIR/quick-imposing.png"
+    ln -s quick-imposing.png "$APPDIR/.DirIcon"
+fi
 
 TOOL=build/appimagetool
 if [ ! -x "$TOOL" ]; then

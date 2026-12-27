@@ -286,8 +286,15 @@ fn temp_dir() -> PathBuf {
     std::env::temp_dir().join(format!("imposisi-{}", std::process::id()))
 }
 
+/// Windows: %APPDATA%\quick-imposing, lainnya: ~/.config
 fn config() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/quick-imposing.conf")
+    let dir = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("quick-imposing")
+    } else {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("quick-imposing.conf")
 }
 
 impl App {
