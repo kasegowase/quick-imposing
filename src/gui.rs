@@ -4,7 +4,8 @@ use eframe::egui::{self, pos2, vec2, Color32, FontId, Rect, Stroke};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::process::Command;
+use pdfium_render::prelude::*;
+use std::sync::{Mutex, OnceLock};
 
 const PAPERS: &[(&str, f32, f32)] = &[
     ("Otomatis", 0.0, 0.0), ("A0", 841.0, 1189.0), ("A1", 594.0, 841.0), ("A2", 420.0, 594.0),
@@ -696,22 +697,67 @@ fn page_number(painter: &egui::Painter, center: egui::Pos2, slot: &layout::Slot,
     painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
 }
 
+type RenderResult = Result<egui::ColorImage, String>;
+/// (file PDF, halaman mulai 0, sisi terpanjang dalam piksel, tempat balasan)
+type Job = (PathBuf, usize, i32, Sender<RenderResult>);
+
+/// Cari libpdfium di samping program, di ~/.local/lib, lalu di sistem
+fn open_pdfium() -> Result<Pdfium, String> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        dirs.push(dir.join("lib"));
+        dirs.push(dir);
+    }
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    dirs.push(home.join(".local/lib/quick-imposing"));
+    for dir in dirs {
+        let file = Pdfium::pdfium_platform_library_name_at_path(&dir);
+        if file.exists() {
+            return Pdfium::bind_to_library(&file).map(Pdfium::new).map_err(|e| e.to_string());
+        }
+    }
+    Pdfium::bind_to_system_library()
+        .map(Pdfium::new)
+        .map_err(|_| "libpdfium tidak ditemukan".to_string())
+}
+
+fn rasterize(pdfium: &Pdfium, path: &Path, page: usize, px: i32) -> RenderResult {
+    let text = |e: PdfiumError| e.to_string();
+    let document = pdfium.load_pdf_from_file(path, None).map_err(text)?;
+    let page = document.pages().get(page as _).map_err(text)?;
+    let config = PdfRenderConfig::new().set_target_width(px).set_maximum_height(px);
+    let bitmap = page.render_with_config(&config).map_err(text)?;
+    let size = [bitmap.width() as usize, bitmap.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(size, &bitmap.as_rgba_bytes()))
+}
+
+/// PDFium tidak aman dipakai banyak thread, jadi semua render lewat satu thread
+fn renderer() -> &'static Mutex<Sender<Job>> {
+    static WORKER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = channel::<Job>();
+        std::thread::spawn(move || {
+            let pdfium = open_pdfium();
+            for (path, page, px, reply) in rx {
+                let result = match &pdfium {
+                    Ok(pdfium) => rasterize(pdfium, &path, page, px),
+                    Err(e) => Err(e.clone()),
+                };
+                let _ = reply.send(result);
+            }
+        });
+        Mutex::new(tx)
+    })
+}
+
 fn render_page(dir: &Path, page: usize, px: u32) -> Res<egui::ColorImage> {
     let _t = Timer("render preview", std::time::Instant::now());
-    let (n, px) = (page.to_string(), px.to_string());
-    // format PPM (tanpa -png) supaya tidak buang waktu kompres
-    let ok = Command::new("pdftoppm")
-        .args(["-f", &n, "-l", &n, "-singlefile", "-scale-to", &px])
-        .arg(dir.join("preview.pdf"))
-        .arg(dir.join("page"))
-        .status()?
-        .success();
-    if !ok {
-        return Err("pdftoppm error".into());
-    }
-    let img = image::open(dir.join("page.ppm"))?.to_rgba8();
-    let size = [img.width() as usize, img.height() as usize];
-    Ok(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
+    let (reply, answer) = channel();
+    renderer()
+        .lock()
+        .map_err(|_| "renderer rusak")?
+        .send((dir.join("preview.pdf"), page - 1, px as i32, reply))?;
+    Ok(answer.recv()??)
 }
 
 impl eframe::App for App {
