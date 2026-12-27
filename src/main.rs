@@ -5,6 +5,7 @@ use std::error::Error;
 
 mod gui;
 mod layout;
+mod update;
 use layout::{plan, Cfg, Kind};
 
 type Res<T> = Result<T, Box<dyn Error>>;

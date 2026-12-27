@@ -207,6 +207,11 @@ fn logos() -> [std::sync::Arc<[u8]>; 5] {
     LOGO_TOP.map(|top| svg.replacen("VIEWBOX", &format!("42 {} 942 170", top + 15.0), 1).into_bytes().into())
 }
 
+/// Penanda cek update otomatis dimatikan
+fn update_off() -> PathBuf {
+    config().with_file_name("quick-imposing-noupdate")
+}
+
 fn preset_dir() -> PathBuf {
     config().with_file_name("quick-imposing-presets")
 }
@@ -268,6 +273,7 @@ struct App {
     tools: bool,
     sizes: [Sizes; 2],
     size_names: [String; 2],
+    updater: crate::update::Updater,
     link: bool, // margin keempat sisi disamakan
     focus: Option<egui::Id>,
     both: bool, // tampilkan depan dan belakang sekaligus
@@ -313,7 +319,7 @@ impl App {
             en: saved.contains("en"), theme: saved.split_whitespace().nth(1).and_then(|t| t.parse().ok()).unwrap_or(1).min(4),
             bars: [0.0; 2],
             status: String::new(), dirty: false, ready: false, sheet: 0, both: true, logos: logos(), file_pages: 0, spine: 3.0, qty: 100, waste: 5.0, preset_name: String::new(), presets: list_presets(),
-            confirm_delete: None, tools: false, sizes: [load_sizes("kertas"), load_sizes("jadi")], size_names: Default::default(), link: true, focus: None, margins: [0.0; 4],
+            confirm_delete: None, tools: false, sizes: [load_sizes("kertas"), load_sizes("jadi")], size_names: Default::default(), updater: crate::update::Updater::new(update_off()), link: true, focus: None, margins: [0.0; 4],
         }
     }
 
@@ -514,6 +520,7 @@ impl App {
         if zoom != old_zoom {
             ctx.set_zoom_factor(zoom);
         }
+        self.updater.settings(ui, self.en, update_off());
         if before != (self.en, self.theme) {
             self.save_config();
         }
@@ -770,6 +777,7 @@ fn render_page(dir: &Path, page: usize, px: u32) -> Res<egui::ColorImage> {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         apply_theme(ctx, self.theme);
+        self.updater.banner(ctx, self.en);
         let (_, bg, _, text, _, accent) = THEMES[self.theme];
         let on = rgb(if self.theme == 0 { 0xffffff } else { bg });
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) {
@@ -1232,11 +1240,17 @@ impl eframe::App for App {
 
 pub fn start() -> Res<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 700.0]).with_app_id("quick-imposing"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 700.0]).with_app_id("quick-imposing")
+            .with_icon(egui::IconData {
+                rgba: include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba")).to_vec(),
+                width: 256,
+                height: 256,
+            }),
         ..Default::default()
     };
     eframe::run_native("Quick Imposing", options, Box::new(|cc| {
-        let app = App::new();
+        let mut app = App::new();
+        app.updater.auto_check(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         cc.egui_ctx.set_zoom_factor(app.zoom);
         Ok(Box::new(app))

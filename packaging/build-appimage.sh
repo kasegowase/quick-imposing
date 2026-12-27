@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bikin build/Quick_Imposing-x86_64.AppImage, lalu pasang ke menu aplikasi
+# Bikin build/Quick_Imposing-x86_64.AppImage (tambah --install untuk pasang ke menu)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -31,12 +31,14 @@ fi
 OUT=build/Quick_Imposing-x86_64.AppImage
 ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" "$OUT"
 
-# pasang untuk user ini saja
-APP="$HOME/Applications/Quick_Imposing.AppImage"
-mkdir -p "$HOME/Applications" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"
-install -m755 "$OUT" "$APP"
-cp packaging/quick-imposing.svg "$HOME/.local/share/icons/hicolor/scalable/apps/"
-sed "s|^Exec=.*|Exec=\"$APP\"|" packaging/quick-imposing.desktop > "$HOME/.local/share/applications/quick-imposing.desktop"
-
 echo "Selesai: $OUT"
-echo "Sudah dipasang di menu aplikasi: Quick Imposing"
+
+# pasang ke menu aplikasi hanya kalau diminta: build-appimage.sh --install
+if [ "${1:-}" = "--install" ]; then
+    APP="$HOME/Applications/Quick_Imposing.AppImage"
+    mkdir -p "$HOME/Applications" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"
+    install -m755 "$OUT" "$APP"
+    cp packaging/quick-imposing.svg "$HOME/.local/share/icons/hicolor/scalable/apps/"
+    sed "s|^Exec=.*|Exec=\"$APP\"|" packaging/quick-imposing.desktop > "$HOME/.local/share/applications/quick-imposing.desktop"
+    echo "Sudah dipasang di menu aplikasi: Quick Imposing"
+fi

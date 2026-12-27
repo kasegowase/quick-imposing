@@ -53,7 +53,7 @@ curl -L https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pd
 cp /tmp/lib/libpdfium.so ~/.local/lib/quick-imposing/
 
 cargo run --release              # run
-bash packaging/build-appimage.sh # build the AppImage and add it to the app menu
+bash packaging/build-appimage.sh # build the AppImage (add --install for the app menu)
 ```
 
 ## Note
