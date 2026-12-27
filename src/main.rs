@@ -1,0 +1,473 @@
+use clap::{Args, Parser, Subcommand};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
+use std::error::Error;
+
+mod gui;
+mod layout;
+use layout::{plan, Cfg, Kind};
+
+type Res<T> = Result<T, Box<dyn Error>>;
+const MM: f32 = 72.0 / 25.4;
+
+#[derive(Parser)]
+#[command(about = "Imposisi PDF sederhana")]
+struct Cli {
+    #[command(subcommand)]
+    mode: Mode,
+}
+
+#[derive(Args, Clone, Copy)]
+struct Opts {
+    /// Lebar kertas (mm). 0 = otomatis (booklet) / A3+ (nup)
+    #[arg(long, default_value_t = 0.0)]
+    width: f32,
+    #[arg(long, default_value_t = 0.0)]
+    height: f32,
+    /// Ukuran jadi per halaman (mm). 0 = ikut file
+    #[arg(long, default_value_t = 0.0)]
+    item_w: f32,
+    #[arg(long, default_value_t = 0.0)]
+    item_h: f32,
+    /// Tarik gambar memenuhi ukuran jadi (tidak proporsional)
+    #[arg(long)]
+    stretch: bool,
+    /// Bleed (mm)
+    #[arg(long, default_value_t = 0.0)]
+    bleed: f32,
+    /// File belum punya bleed: buat dengan memperbesar gambar
+    #[arg(long)]
+    make_bleed: bool,
+    /// Margin kertas (mm)
+    #[arg(long, default_value_t = 0.0)]
+    margin: f32,
+    /// Panjang tanda potong (mm)
+    #[arg(long, default_value_t = 5.0)]
+    mark_len: f32,
+    /// Jarak tanda potong dari garis potong (mm)
+    #[arg(long, default_value_t = 2.0)]
+    mark_off: f32,
+    /// Bleed dibuat dengan memantulkan tepi halaman
+    #[arg(long)]
+    mirror: bool,
+    /// Halaman per katern untuk perfect bound (0 = saddle stitch)
+    #[arg(long, default_value_t = 0)]
+    section: usize,
+    /// Creep per lembar (mm), untuk saddle stitch dan perfect bound
+    #[arg(long, default_value_t = 0.0)]
+    creep: f32,
+    /// Geser isi ke kanan (mm), negatif = ke kiri
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+    shift_x: f32,
+    /// Geser isi ke atas (mm), negatif = ke bawah
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+    shift_y: f32,
+    /// Ruang potong antar pasangan halaman di katern lipat (mm)
+    #[arg(long, default_value_t = 6.0)]
+    fold_gap: f32,
+    /// Margin per sisi (mm), kalau kosong ikut --margin
+    #[arg(long)]
+    margin_top: Option<f32>,
+    #[arg(long)]
+    margin_bottom: Option<f32>,
+    #[arg(long)]
+    margin_left: Option<f32>,
+    #[arg(long)]
+    margin_right: Option<f32>,
+    /// Halaman per sisi di katern lipat: 0 = otomatis, 2, 4, atau 8
+    #[arg(long, default_value_t = 0)]
+    up: usize,
+    /// Halaman pertama yang dipakai
+    #[arg(long, default_value_t = 1)]
+    from: usize,
+    /// Halaman terakhir (0 = sampai akhir)
+    #[arg(long, default_value_t = 0)]
+    to: usize,
+    /// Tanda registrasi
+    #[arg(long)]
+    reg: bool,
+    /// Color bar CMYK
+    #[arg(long)]
+    colorbar: bool,
+    /// Nama file dan nomor lembar di margin atas
+    #[arg(long)]
+    info: bool,
+    /// Tebal tanda potong (pt), 0.25 = hairline
+    #[arg(long, default_value_t = 0.25)]
+    mark_w: f32,
+    /// 0 = semua halaman, 1 = isi saja, 2 = cover saja
+    #[arg(long, default_value_t = 0)]
+    part: usize,
+    /// Cover satu muka (ambil halaman pertama dan terakhir saja)
+    #[arg(long)]
+    cover_single: bool,
+    /// Tebal punggung cover (mm)
+    #[arg(long, default_value_t = 0.0)]
+    spine: f32,
+    /// Cetak bolak-balik untuk nup
+    #[arg(long)]
+    duplex: bool,
+    /// Tambah tanda potong
+    #[arg(long)]
+    marks: bool,
+}
+
+#[derive(Subcommand)]
+enum Mode {
+    /// Saddle stitch (jilid tengah)
+    #[command(alias = "booklet")]
+    SaddleStitch {
+        input: String,
+        output: String,
+        /// Jarak di lipatan (mm)
+        #[arg(long, default_value_t = 0.0)]
+        gap: f32,
+        #[command(flatten)]
+        o: Opts,
+    },
+    /// Susun banyak halaman dalam satu lembar
+    Nup {
+        input: String,
+        output: String,
+        #[arg(long, default_value_t = 2)]
+        cols: usize,
+        #[arg(long, default_value_t = 2)]
+        rows: usize,
+        /// Jarak antar item (mm), minimal 2x bleed
+        #[arg(long, default_value_t = 0.0)]
+        gap: f32,
+        /// Cut and stack
+        #[arg(long)]
+        stack: bool,
+        /// Step and repeat (--cols 0 = otomatis)
+        #[arg(long)]
+        repeat: bool,
+        #[command(flatten)]
+        o: Opts,
+    },
+}
+
+/// Halaman asal yang sudah dibungkus jadi Form XObject
+#[derive(Clone, Copy)]
+struct Page {
+    id: ObjectId,
+    w: f32,
+    h: f32,
+}
+
+fn num(o: &Object) -> f32 {
+    match o {
+        Object::Integer(i) => *i as f32,
+        Object::Real(r) => *r as f32,
+        _ => 0.0,
+    }
+}
+
+/// Cari atribut halaman, termasuk yang diwarisi dari Parent
+fn inherited(doc: &Document, mut id: ObjectId, key: &[u8]) -> Option<Object> {
+    loop {
+        let dict = doc.get_dictionary(id).ok()?;
+        if let Ok(value) = dict.get(key) {
+            return doc.dereference(value).ok().map(|(_, o)| o.clone());
+        }
+        id = dict.get(b"Parent").ok()?.as_reference().ok()?;
+    }
+}
+
+fn to_xobject(doc: &mut Document, page: ObjectId) -> Res<Page> {
+    let boxed = inherited(doc, page, b"CropBox")
+        .or_else(|| inherited(doc, page, b"MediaBox"))
+        .ok_or("halaman tanpa MediaBox")?;
+    let b: Vec<f32> = boxed.as_array()?.iter().map(num).collect();
+    let (x0, y0) = (b[0].min(b[2]), b[1].min(b[3]));
+    let (x1, y1) = (b[0].max(b[2]), b[1].max(b[3]));
+    let rotate = inherited(doc, page, b"Rotate").map_or(0, |o| num(&o) as i32);
+
+    // Geser ke titik (0,0) sekaligus terapkan rotasi halaman
+    let (m, w, h) = match rotate.rem_euclid(360) {
+        90 => ([0.0, -1.0, 1.0, 0.0, -y0, x1], y1 - y0, x1 - x0),
+        180 => ([-1.0, 0.0, 0.0, -1.0, x1, y1], x1 - x0, y1 - y0),
+        270 => ([0.0, 1.0, -1.0, 0.0, y1, -x0], y1 - y0, x1 - x0),
+        _ => ([1.0, 0.0, 0.0, 1.0, -x0, -y0], x1 - x0, y1 - y0),
+    };
+    let resources = inherited(doc, page, b"Resources")
+        .unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
+    let content = doc.get_page_content(page)?;
+    let dict = dictionary! {
+        "Type" => "XObject",
+        "Subtype" => "Form",
+        "BBox" => vec![x0.into(), y0.into(), x1.into(), y1.into()],
+        "Matrix" => m.iter().map(|&v| Object::from(v)).collect::<Vec<_>>(),
+        "Resources" => resources,
+    };
+    let id = doc.add_object(Stream::new(dict, content));
+    Ok(Page { id, w, h })
+}
+
+/// Satu lembar hasil cetak
+#[derive(Default)]
+struct Sheet {
+    ops: String,
+    xobjects: Dictionary,
+}
+
+/// Ukuran potong halaman asal dalam pt (tanpa bleed bawaan file)
+fn source_trim(p: Page, o: Opts) -> (f32, f32) {
+    let b = if o.make_bleed || o.mirror { 0.0 } else { o.bleed * MM };
+    ((p.w - 2.0 * b).max(1.0), (p.h - 2.0 * b).max(1.0))
+}
+
+impl Sheet {
+    fn place(&mut self, p: Page, t: [f32; 4], clip: [f32; 4], rot: bool, shift: [f32; 2], flip: bool, o: Opts) {
+        let b = o.bleed * MM;
+        let [x, y, w, h] = t;
+        let (mut pw, mut ph) = (p.w, p.h);
+        let (mut tw, mut th) = source_trim(p, o);
+        if rot {
+            (pw, ph, tw, th) = (ph, pw, th, tw);
+        }
+        let grow = o.make_bleed && !o.mirror && b > 0.0;
+        let (mut sx, mut sy) = if grow {
+            ((w + 2.0 * b) / pw, (h + 2.0 * b) / ph)
+        } else {
+            (w / tw, h / th)
+        };
+        if !o.stretch {
+            let k = if grow { sx.max(sy) } else { sx.min(sy) };
+            (sx, sy) = (k, k);
+        }
+        let dx = x + (w - pw * sx) / 2.0;
+        let dy = y + (h - ph * sy) / 2.0;
+        // hanya isi yang bergeser; tanda potong dan batas potong tetap
+        let (dx, dy) = (dx + shift[0], dy + shift[1]);
+        let matrix = if rot {
+            format!("0 {sy} {} 0 {} {dy}", -sx, dx + pw * sx)
+        } else {
+            format!("{sx} 0 0 {sy} {dx} {dy}")
+        };
+        let [x0, y0, x1, y1] = clip;
+        let (cw, ch) = (x1 - x0, y1 - y0);
+        let name = format!("P{}", p.id.0);
+        // mirror: 8 salinan pantulan di sekeliling halaman, terpotong oleh clip
+        // putar 180 derajat di titik tengah kotak potong
+        let turn = if flip { format!("-1 0 0 -1 {} {} cm ", 2.0 * x + w, 2.0 * y + h) } else { String::new() };
+        let steps: &[i32] = if o.mirror && b > 0.0 { &[-1, 1, 0] } else { &[0] };
+        let flip = |i: i32, lo: f32, hi: f32| match i {
+            // pantulan masuk 0,5 pt ke bawah halaman asli supaya tidak ada celah
+            -1 => (-1, 2.0 * lo + 0.5),
+            1 => (-1, 2.0 * hi - 0.5),
+            _ => (1, 0.0),
+        };
+        for &ix in steps {
+            for &iy in steps {
+                let (fx, tx) = flip(ix, dx, dx + pw * sx);
+                let (fy, ty) = flip(iy, dy, dy + ph * sy);
+                self.ops += &format!(
+                    "q {x0} {y0} {cw} {ch} re W n {turn}{fx} 0 0 {fy} {tx} {ty} cm {matrix} cm /{name} Do Q\n");
+            }
+        }
+        self.xobjects.set(name, p.id);
+    }
+
+    fn line(&mut self, l: [f32; 4], width: f32) {
+        let [a, b, c, d] = l.map(|v| v * MM);
+        self.ops += &format!("q {width} w 1 1 1 1 K {a} {b} m {c} {d} l S Q\n");
+    }
+}
+
+impl Sheet {
+    /// Tanda registrasi dan color bar di area margin (mm), hanya kalau ruangnya cukup
+    fn extras(&mut self, slots: &[layout::Slot], w: f32, h: f32, info: &str, o: Opts) {
+        let Some(first) = slots.first() else { return };
+        let [fx, fy, fw, fh] = first.trim;
+        let left = slots.iter().map(|s| s.trim[0]).fold(w, f32::min);
+        let bottom = slots.iter().map(|s| s.trim[1]).fold(h, f32::min);
+        let right = slots.iter().map(|s| s.trim[0] + s.trim[2]).fold(0.0, f32::max);
+        let top = slots.iter().map(|s| s.trim[1] + s.trim[3]).fold(0.0, f32::max);
+        if o.reg {
+            // di tengah kotak pertama supaya tidak menimpa garis potong
+            let (mx, my) = (fx + fw / 2.0, fy + fh / 2.0);
+            let d = 3.5; // jarak pusat tanda dari garis potong (mm)
+            for (x, y, room) in [(mx, bottom - d, bottom), (mx, top + d, h - top),
+                (left - d, my, left), (right + d, my, w - right)] {
+                if room >= 6.0 {
+                    self.target(x * MM, y * MM, 1.6 * MM);
+                }
+            }
+        }
+        let above = top + 8.0;
+        if o.info && h - above >= 2.5 {
+            self.text((fx + 6.0) * MM, above * MM, 6.0, false, info);
+        }
+        if o.colorbar {
+            let size = ((fw / 2.0 - 12.0) / 11.0).min(5.0).min(h - top - 1.0);
+            if size >= 2.0 {
+                let colors: [[f32; 4]; 11] = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.],
+                    [0., 0., 0., 1.], [1., 1., 0., 0.], [1., 0., 1., 0.], [0., 1., 1., 0.],
+                    [0., 0., 0., 0.75], [0., 0., 0., 0.5], [0., 0., 0., 0.25], [1., 1., 1., 1.]];
+                for (i, [c, m, y, k]) in colors.into_iter().enumerate() {
+                    let (x, by, s) = ((fx + 6.0 + i as f32 * size) * MM, (top + 1.0) * MM, size * MM);
+                    self.ops += &format!("q {c} {m} {y} {k} k {x} {by} {s} {s} re f Q\n");
+                    let label = ["C", "M", "Y", "K", "CM", "CY", "MY", "75", "50", "25", "CMYK"][i];
+                    let font = s * 0.28;
+                    // huruf putih di kotak gelap
+                    let white = k >= 0.5 || c + m >= 2.0;
+                    let tx = x + (s - label.len() as f32 * font * 0.68) / 2.0;
+                    self.text(tx, by + (s - font * 0.7) / 2.0, font, white, label);
+                }
+            }
+        }
+    }
+
+    fn text(&mut self, x: f32, y: f32, size: f32, white: bool, text: &str) {
+        let k = if white { 0 } else { 1 };
+        // Helvetica standar: hanya ASCII, kurung dan backslash di-escape
+        let safe: String = text.chars().map(|c| match c {
+            '(' | ')' | '\\' => format!("\\{c}"),
+            c if c.is_ascii() && !c.is_ascii_control() => c.to_string(),
+            _ => "?".to_string(),
+        }).collect();
+        self.ops += &format!("q BT 0 0 0 {k} k /F0 {size} Tf {x} {y} Td ({safe}) Tj ET Q\n");
+    }
+
+    /// Lingkaran dengan garis silang, dalam warna registrasi
+    fn target(&mut self, x: f32, y: f32, r: f32) {
+        let (c, e) = (r * 0.5523, r * 1.5);
+        self.ops += &format!("q 0.25 w 1 1 1 1 K {} {y} m ", x + r);
+        for [x1, y1, x2, y2, x3, y3] in [[r, c, c, r, 0.0, r], [-c, r, -r, c, -r, 0.0],
+            [-r, -c, -c, -r, 0.0, -r], [c, -r, r, -c, r, 0.0]] {
+            self.ops += &format!("{} {} {} {} {} {} c ", x + x1, y + y1, x + x2, y + y2, x + x3, y + y3);
+        }
+        self.ops += &format!("{} {y} m {} {y} l {x} {} m {x} {} l S Q\n", x - e, x + e, y - e, y + e);
+    }
+}
+
+fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: f32, o: Opts)
+    -> Res<()> {
+    let (doc, pages) = load(input)?;
+    let chosen = layout::select(pages.len(), o.from, o.to, o.part, o.cover_single);
+    let pages: Vec<Page> = chosen.iter().map(|&i| pages[i]).collect();
+    if pages.is_empty() {
+        return Err("halaman tidak cukup untuk dipisah cover".into());
+    }
+    let (mut kind, mut gap, mut o) = (kind, gap, o);
+    if o.part == 2 {
+        (kind, gap, o.up) = (Kind::Saddle, o.spine, 2);
+    }
+    let (tw, th) = source_trim(pages[0], o);
+    let (margin, offset) = layout::sides([o.margin_top, o.margin_bottom, o.margin_left, o.margin_right]
+        .map(|m| m.unwrap_or(o.margin)));
+    let cfg = Cfg { kind, paper: (o.width, o.height), item: (o.item_w, o.item_h), cols, rows,
+        margin, offset, up: o.up, gap, duplex: o.duplex,
+        front_only: o.part == 2 && o.cover_single, bleed: o.bleed, section: o.section, fold_gap: o.fold_gap };
+    let p = plan(cfg, pages.len(), (tw / MM, th / MM))
+        .map_err(|_| "halaman tidak muat: perbesar kertas atau kurangi margin")?;
+    let name: String = std::path::Path::new(input).file_name().unwrap_or_default()
+        .to_string_lossy().chars().take(60).collect();
+    let total = p.sheets.len();
+    let sheets = p.sheets.iter().enumerate().map(|(n, slots)| {
+        let mut s = Sheet::default();
+        for slot in slots {
+            if let Some(i) = slot.page {
+                s.place(pages[i], slot.trim.map(|v| v * MM), slot.clip.map(|v| v * MM), p.rot,
+                    [(if slot.flip { -slot.creep } else { slot.creep } * o.creep + o.shift_x) * MM, o.shift_y * MM],
+                    slot.flip, o);
+            }
+        }
+        if o.marks {
+            for l in layout::marks(slots, o.bleed, o.mark_off, o.mark_len) {
+                s.line(l, o.mark_w);
+            }
+        }
+        s.extras(slots, p.w, p.h, &format!("{name}   {}/{total}", n + 1), o);
+        s
+    }).collect();
+    write(doc, sheets, p.w * MM, p.h * MM, output)
+}
+
+/// Ganti daftar halaman lama dengan lembar hasil imposisi
+fn write(mut doc: Document, sheets: Vec<Sheet>, w: f32, h: f32, path: &str) -> Res<()> {
+    let root = doc.new_object_id();
+    let mut kids: Vec<Object> = Vec::new();
+    for s in sheets {
+        let content = doc.add_object(Stream::new(Dictionary::new(), s.ops.into_bytes()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root,
+            "MediaBox" => vec![0.into(), 0.into(), w.into(), h.into()],
+            "Resources" => dictionary! {
+                "XObject" => s.xobjects,
+                "Font" => dictionary! { "F0" => dictionary! {
+                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+                } },
+            },
+            "Contents" => content,
+        });
+        kids.push(page.into());
+    }
+    let count = kids.len() as i64;
+    doc.objects.insert(root, Object::Dictionary(dictionary! {
+        "Type" => "Pages", "Kids" => kids, "Count" => count,
+    }));
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+    doc.trailer.set("Root", catalog);
+    doc.prune_objects();
+    doc.compress();
+    doc.save(path)?;
+    println!("Selesai: {count} halaman -> {path}");
+    Ok(())
+}
+
+/// Lebar bleed (mm) yang sudah ada di file: dari TrimBox, atau dari selisih ukuran jadi
+fn detect_bleed(path: &str, item: (f32, f32)) -> Option<f32> {
+    let doc = Document::load(path).ok()?;
+    let id = doc.get_pages().into_values().next()?;
+    let size = |key: &[u8]| -> Option<(f32, f32)> {
+        let b: Vec<f32> = inherited(&doc, id, key)?.as_array().ok()?.iter().map(num).collect();
+        let (w, h) = ((b.get(2)? - b.get(0)?).abs(), (b.get(3)? - b.get(1)?).abs());
+        Some((w.min(h), w.max(h)))
+    };
+    let page = size(b"CropBox").or_else(|| size(b"MediaBox"))?;
+    let trim = size(b"TrimBox")
+        .filter(|t| page.0 - t.0 > 0.5)
+        .or_else(|| (item.0 > 0.0 && item.1 > 0.0)
+            .then(|| (item.0.min(item.1) * MM, item.0.max(item.1) * MM)))?;
+    let bleed = (page.0 - trim.0) / 2.0 / MM;
+    (bleed > 0.1 && bleed <= 20.0).then(|| (bleed * 100.0).round() / 100.0)
+}
+
+fn load(path: &str) -> Res<(Document, Vec<Page>)> {
+    let mut doc = Document::load(path)?;
+    if doc.is_encrypted() {
+        return Err("PDF terenkripsi belum didukung".into());
+    }
+    let ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    let pages = ids
+        .into_iter()
+        .map(|id| to_xobject(&mut doc, id))
+        .collect::<Res<Vec<_>>>()?;
+    if pages.is_empty() {
+        return Err("PDF tidak punya halaman".into());
+    }
+    Ok((doc, pages))
+}
+
+fn main() -> Res<()> {
+    // Tanpa argumen: buka jendela GUI
+    if std::env::args().len() == 1 {
+        return gui::start();
+    }
+    run(Cli::parse().mode)
+}
+
+fn run(mode: Mode) -> Res<()> {
+    match mode {
+        Mode::SaddleStitch { input, output, gap, o } => {
+            let kind = if o.section > 0 { Kind::Perfect } else { Kind::Saddle };
+            impose(&input, &output, kind, 2, 1, gap, o)
+        }
+        Mode::Nup { input, output, cols, rows, gap, stack, repeat, o } => {
+            let kind = if repeat { Kind::Repeat } else if stack { Kind::Stack } else { Kind::Nup };
+            impose(&input, &output, kind, cols, rows, gap, o)
+        }
+    }
+}
