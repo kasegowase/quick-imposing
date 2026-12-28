@@ -11,6 +11,8 @@ Aplikasi imposisi PDF untuk percetakan, ditulis dengan Rust.
 - **Susunan:** N-Up, Step & Repeat, Saddle Stitch, Perfect Bound, Cut & Stack
 - **Jilid:** katern lipat, pisah cover, tebal punggung, kompensasi creep
 - **Bleed:** dari file (ada deteksi otomatis), perbesar, atau mirror
+- **File masuk:** PDF, JPG, PNG
+- **Tambahan:** nomorator, tile poster
 - **Tanda cetak:** crop mark, tanda registrasi, color bar, nama file
 - **Tools:** hitungan bahan, preset, ukuran kertas sendiri, 5 tema, Indonesia/English
 

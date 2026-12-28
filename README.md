@@ -11,6 +11,8 @@ A PDF imposition app for print shops, written in Rust.
 - **Layouts:** N-Up, Step & Repeat, Saddle Stitch, Perfect Bound, Cut & Stack
 - **Binding:** folded signatures, separate cover, spine width, creep compensation
 - **Bleed:** from the file (with auto detection), enlarge, or mirror
+- **Input:** PDF, JPG, PNG
+- **Extras:** serial numbering, poster tiling
 - **Print marks:** crop marks, registration marks, color bar, file name
 - **Tools:** paper estimate, presets, custom sizes, 5 themes, Indonesian/English
 

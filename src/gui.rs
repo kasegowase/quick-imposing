@@ -1,5 +1,7 @@
 use crate::layout::{self, plan, Cfg, Kind};
 use crate::{run, Mode, Opts, Res, MM};
+use crate::stick::{self, Stick};
+use crate::units::{self, Unit};
 use eframe::egui::{self, pos2, vec2, Color32, FontId, Rect, Stroke};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -102,10 +104,10 @@ fn size_picker(
         }
     });
     ui.horizontal(|ui| {
-        let drag = egui::DragValue::new(w).update_while_editing(false).range(0.0..=2000.0).suffix(" mm");
+        let drag = egui::DragValue::new(w).update_while_editing(false).range(0.0..=2000.0).unit();
         let edited_w = ui.add(drag).changed();
         ui.label("x");
-        let drag = egui::DragValue::new(h).update_while_editing(false).range(0.0..=2000.0).suffix(" mm");
+        let drag = egui::DragValue::new(h).update_while_editing(false).range(0.0..=2000.0).unit();
         let edited_h = ui.add(drag).changed();
         if edited_w || edited_h {
             *custom = true;
@@ -196,6 +198,73 @@ fn apply_theme(ctx: &egui::Context, index: usize) {
     });
 }
 
+/// Isian nomor dan teks, dipakai tab Halaman dan Ujung kertas
+fn stick_form(ui: &mut egui::Ui, s: &mut Stick, en: bool) {
+    let t = |id: &'static str, english: &'static str| if en { english } else { id };
+    let int = |ui: &mut egui::Ui, v: &mut usize, min: usize| {
+        ui.add(egui::DragValue::new(v).update_while_editing(false).range(min..=9_999_999));
+    };
+    ui.checkbox(&mut s.numbering, t("Pakai nomor", "Add numbers"));
+    egui::Grid::new("stick_grid").num_columns(2).show(ui, |ui| {
+        if s.numbering {
+            for (label, v) in [(t("Nomor pertama", "First number"), &mut s.start),
+                (t("Digit (nol di depan)", "Digits (leading zeros)"), &mut s.digits),
+                (t("Ulangi tiap nomor", "Repeat each number"), &mut s.repeat),
+                (t("Lalu naik", "Then increase by"), &mut s.step)] {
+                ui.label(label);
+                int(ui, v, 1);
+                ui.end_row();
+            }
+        }
+        for (label, v) in [(t("Teks sebelum", "Text before"), &mut s.before), (t("Teks sesudah", "Text after"), &mut s.after)] {
+            ui.label(label);
+            ui.add(egui::TextEdit::singleline(v).desired_width(140.0));
+            ui.end_row();
+        }
+        ui.label(t("Tiap berapa halaman", "Every N pages"));
+        int(ui, &mut s.every, 1);
+        ui.end_row();
+        ui.label("Font");
+        egui::ComboBox::from_id_salt("font").selected_text(stick::FONTS[s.font]).show_ui(ui, |ui| {
+            for (i, name) in stick::FONTS.iter().enumerate() {
+                ui.selectable_value(&mut s.font, i, *name);
+            }
+        });
+        ui.end_row();
+        ui.label(t("Ukuran huruf", "Font size"));
+        ui.add(egui::DragValue::new(&mut s.size).update_while_editing(false).range(4.0..=200.0).suffix(" pt"));
+        ui.end_row();
+    });
+    ui.checkbox(&mut s.registration, t("Warna registrasi", "Registration colour"));
+    egui::Grid::new("posisi_grid").num_columns(3).show(ui, |ui| {
+        let names = [t("Atas kiri", "Top left"), t("Atas tengah", "Top centre"), t("Atas kanan", "Top right"),
+            t("Bawah kiri", "Bottom left"), t("Bawah tengah", "Bottom centre"), t("Bawah kanan", "Bottom right")];
+        for (i, name) in names.into_iter().enumerate() {
+            ui.radio_value(&mut s.anchor, i, name);
+            if i % 3 == 2 {
+                ui.end_row();
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("X");
+        ui.add(egui::DragValue::new(&mut s.x).update_while_editing(false).range(-1000.0..=1000.0).unit());
+        ui.label("Y");
+        ui.add(egui::DragValue::new(&mut s.y).update_while_editing(false).range(-1000.0..=1000.0).unit());
+    });
+    ui.horizontal(|ui| {
+        ui.label(t("Dari", "From"));
+        int(ui, &mut s.from, 1);
+        ui.label(t("sampai (0 = akhir)", "to (0 = last)"));
+        int(ui, &mut s.to, 0);
+    });
+    ui.horizontal(|ui| {
+        for (i, name) in [t("Semua", "All"), t("Ganjil", "Odd"), t("Genap", "Even")].into_iter().enumerate() {
+            ui.radio_value(&mut s.parity, i, name);
+        }
+    });
+}
+
 /// (nomor hasil imposisi, lembar, resolusi)
 type Key = (u32, usize, u32);
 
@@ -205,6 +274,10 @@ const LOGO_TOP: [f32; 5] = [0.0, 276.217, 532.907, 800.913, 1081.898];
 fn logos() -> [std::sync::Arc<[u8]>; 5] {
     let svg = include_str!("../assets/logo.svg");
     LOGO_TOP.map(|top| svg.replacen("VIEWBOX", &format!("42 {} 942 170", top + 15.0), 1).into_bytes().into())
+}
+
+fn unit_file() -> PathBuf {
+    config().with_file_name("quick-imposing-unit")
 }
 
 /// Penanda cek update otomatis dimatikan
@@ -274,6 +347,16 @@ struct App {
     sizes: [Sizes; 2],
     size_names: [String; 2],
     updater: crate::update::Updater,
+    tile_open: bool,
+    tile: (f32, f32, f32),
+    stick: Stick,
+    number_open: bool,
+    number_tab: usize,
+    sheet_on: bool,
+    sheet_stick: Stick,
+    stamp_page: usize,
+    stamp: Option<(PathBuf, Stick, usize, egui::TextureHandle)>,
+    numbered_from: Option<PathBuf>, // file asli sebelum diberi nomor
     link: bool, // margin keempat sisi disamakan
     focus: Option<egui::Id>,
     both: bool, // tampilkan depan dan belakang sekaligus
@@ -306,6 +389,7 @@ fn config() -> PathBuf {
 impl App {
     fn new() -> Self {
         let saved = std::fs::read_to_string(config()).unwrap_or_default();
+        units::set(std::fs::read_to_string(unit_file()).ok().and_then(|u| u.trim().parse().ok()).unwrap_or(0));
         let (tx, rx) = channel();
         Self {
             version: 0, cache: HashMap::new(), pending: None, tx, rx,
@@ -314,12 +398,15 @@ impl App {
             saddle_gap: 0.0, section: 16, numbers: false, scroll: 0.0, pzoom: 1.0,
             zoom: saved.split_whitespace().nth(2).and_then(|z| z.parse().ok()).unwrap_or(1.3),
             o: Opts { width: 480.0, height: 320.0, item_w: 0.0, item_h: 0.0, stretch: false,
-                bleed: 0.0, make_bleed: false, margin: 8.0, marks: true, mirror: false, section: 0, part: 0, cover_single: false, spine: 0.0, duplex: false, from: 1, to: 0, reg: false, colorbar: false, info: false, up: 0, margin_top: None, margin_bottom: None,
+                bleed: 0.0, make_bleed: false, margin: 8.0, marks: true, mirror: false, section: 0, num_on: false, num_start: 1, num_count: 100, num_digits: 4,
+                num_x: 5.0, num_y: 5.0, num_size: 10.0, num_label: true, part: 0, cover_single: false, spine: 0.0, duplex: false, from: 1, to: 0, reg: false, colorbar: false, info: false, up: 0, margin_top: None, margin_bottom: None,
                 margin_left: None, margin_right: None, fold_gap: 6.0, creep: 0.0, shift_x: 0.0, shift_y: 0.0, mark_len: 5.0, mark_off: 2.0, mark_w: 0.25 },
             en: saved.contains("en"), theme: saved.split_whitespace().nth(1).and_then(|t| t.parse().ok()).unwrap_or(1).min(4),
             bars: [0.0; 2],
             status: String::new(), dirty: false, ready: false, sheet: 0, both: true, logos: logos(), file_pages: 0, spine: 3.0, qty: 100, waste: 5.0, preset_name: String::new(), presets: list_presets(),
-            confirm_delete: None, tools: false, sizes: [load_sizes("kertas"), load_sizes("jadi")], size_names: Default::default(), updater: crate::update::Updater::new(update_off()), link: true, focus: None, margins: [0.0; 4],
+            confirm_delete: None, tools: false, sizes: [load_sizes("kertas"), load_sizes("jadi")], size_names: Default::default(), updater: crate::update::Updater::new(update_off()), tile_open: false, tile: (0.0, 10.0, 5.0), stick: Stick::default(), number_open: false, number_tab: 0, sheet_on: false,
+            sheet_stick: Stick { anchor: 3, x: 3.0, y: 3.0, size: 8.0, digits: 2, ..Stick::default() },
+            stamp_page: 1, stamp: None, numbered_from: None, link: true, focus: None, margins: [0.0; 4],
         }
     }
 
@@ -345,7 +432,8 @@ impl App {
     /// Halaman yang dipakai (indeks asli di file)
     fn chosen(&self) -> Vec<usize> {
         let o = self.job();
-        layout::select(self.pages, o.from, o.to, o.part, o.cover_single)
+        let list = layout::select(self.pages, o.from, o.to, o.part, o.cover_single);
+        crate::numbered(list, self.cfg(), self.src, o)
     }
 
     /// Hasilnya bolak-balik?
@@ -357,6 +445,7 @@ impl App {
     /// Buka file dari awal (rentang halaman direset, isi file dibaca ulang)
     fn load_file(&mut self, path: PathBuf) {
         self.input = None;
+        self.numbered_from = None;
         self.open(path);
     }
 
@@ -451,7 +540,12 @@ impl App {
             match plan(self.cfg(), self.chosen().len(), self.src) {
                 Ok(p) => {
                     let per = p.sheets[0].len();
-                    let (exact, total, extra) = layout::stock(p.sheets.len(), self.two_sided(), per, self.qty, self.waste, repeat);
+                    let (exact, total, extra) = {
+                        // dengan nomorator, jumlah lembar sudah ditentukan jumlah nomor
+                        let fixed = repeat && self.o.num_on;
+                        let qty = if fixed { 1 } else { self.qty };
+                        layout::stock(p.sheets.len(), self.two_sided(), per, qty, self.waste, repeat && !fixed)
+                    };
                     ui.label(format!("{}: {exact}", self.t("Lembar pas", "Exact sheets")));
                     ui.label(egui::RichText::new(format!("{}: {total} ({:.0} × {:.0} mm)",
                         self.t("Siapkan", "Prepare"), p.w, p.h)).strong());
@@ -520,10 +614,205 @@ impl App {
         if zoom != old_zoom {
             ctx.set_zoom_factor(zoom);
         }
+        ui.separator();
+        ui.label(self.t("Satuan", "Units"));
+        ui.horizontal(|ui| {
+            let mut unit = units::get();
+            for (i, (name, _, _)) in units::UNITS.iter().enumerate() {
+                if ui.selectable_value(&mut unit, i, *name).changed() {
+                    units::set(i);
+                    let _ = std::fs::write(unit_file(), i.to_string());
+                }
+            }
+        });
         self.updater.settings(ui, self.en, update_off());
         if before != (self.en, self.theme) {
             self.save_config();
         }
+    }
+
+    /// Alat: nomor di halaman, di ujung kertas, atau nomor tiket
+    fn number_window(&mut self, ui: &mut egui::Ui) {
+        let names = [self.t("Halaman", "Pages"), self.t("Ujung kertas", "Sheet corner"), self.t("Tiket / nota", "Tickets")];
+        ui.horizontal(|ui| {
+            for (i, name) in names.into_iter().enumerate() {
+                ui.selectable_value(&mut self.number_tab, i, name);
+            }
+        });
+        ui.separator();
+        match self.number_tab {
+            0 => self.page_tab(ui),
+            1 => {
+                let label = self.t("Nomori lembar hasil susunan", "Number the imposed sheets");
+                let mut changed = ui.checkbox(&mut self.sheet_on, label).changed();
+                if self.sheet_on {
+                    ui.label(self.t("Posisi dihitung dari tepi kertas. Depan dan belakang dihitung terpisah; isi \"Ulangi\" 2 kalau mau sama.",
+                        "Measured from the paper edges. Front and back count separately; set Repeat to 2 to match them."));
+                    let before = self.sheet_stick.clone();
+                    stick_form(ui, &mut self.sheet_stick, self.en);
+                    changed |= before != self.sheet_stick;
+                }
+                self.dirty |= changed;
+            }
+            _ => self.ticket_tab(ui),
+        }
+    }
+
+    /// Nomor di halaman file, dengan preview di sebelah setting
+    fn page_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(input) = self.input.clone() else {
+            ui.label(self.t("Buka file dulu", "Open a file first"));
+            return;
+        };
+        // selalu kerjakan file asli supaya revisi tidak menumpuk
+        let source = self.numbered_from.clone().unwrap_or_else(|| input.clone());
+        let total = if self.numbered_from.is_some() { self.pages } else { self.file_pages };
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| stick_form(ui, &mut self.stick, self.en));
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(self.t("Preview halaman", "Preview page"));
+                    ui.add(egui::DragValue::new(&mut self.stamp_page).update_while_editing(false).range(1..=total.max(1)));
+                });
+                let stale = self.stamp.as_ref().map_or(true, |(file, settings, page, _)| {
+                    *file != source || *settings != self.stick || *page != self.stamp_page
+                });
+                if stale && !ui.input(|i| i.pointer.any_down()) {
+                    let pdf = temp_dir().join("stamp.pdf");
+                    let result = std::fs::create_dir_all(temp_dir()).map_err(Into::into)
+                        .and_then(|_| stick::export(&source.to_string_lossy(), &pdf.to_string_lossy(),
+                            &self.stick, Some(self.stamp_page)))
+                        .and_then(|_| render_file(pdf, 1, 900));
+                    match result {
+                        Ok(image) => {
+                            let texture = ui.ctx().load_texture("stamp", image, Default::default());
+                            self.stamp = Some((source.clone(), self.stick.clone(), self.stamp_page, texture));
+                        }
+                        Err(e) => {
+                            self.status = e.to_string();
+                        }
+                    }
+                }
+                if let Some((.., texture)) = &self.stamp {
+                    ui.add(egui::Image::new(texture).max_size(vec2(320.0, 440.0)));
+                }
+            });
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button(self.t("Pakai untuk disusun", "Use for imposing")).clicked() {
+                let output = temp_dir().join(format!("bernomor-{}.pdf", self.version));
+                match stick::export(&source.to_string_lossy(), &output.to_string_lossy(), &self.stick, None) {
+                    Ok(()) => {
+                        self.load_file(output);
+                        self.numbered_from = Some(source.clone());
+                    }
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
+            if self.numbered_from.is_some() && ui.button(self.t("Lepas nomor", "Remove numbers")).clicked() {
+                self.load_file(source.clone());
+            }
+            if ui.button("Export PDF...").clicked() {
+                let dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("bernomor.pdf");
+                if let Some(output) = dialog.save_file() {
+                    self.status = if output == source {
+                        self.t("Nama harus beda dengan file asal", "Use a different file name").into()
+                    } else {
+                        match stick::export(&source.to_string_lossy(), &output.to_string_lossy(), &self.stick, None) {
+                            Ok(()) => format!("OK: {}", output.display()),
+                            Err(e) => e.to_string(),
+                        }
+                    };
+                }
+            }
+        });
+        ui.label(&self.status);
+    }
+
+    /// Nomor urut per potongan, khusus Step & Repeat
+    fn ticket_tab(&mut self, ui: &mut egui::Ui) {
+        if self.kind != Kind::Repeat {
+            ui.label(self.t("Khusus mode Step & Repeat.", "Step & Repeat mode only."));
+            if ui.button(self.t("Pindah ke Step & Repeat", "Switch to Step & Repeat")).clicked() {
+                self.kind = Kind::Repeat;
+                self.sheet = 0;
+                self.dirty = true;
+            }
+            return;
+        }
+        let en = self.en;
+        let t = |id: &'static str, english: &'static str| if en { english } else { id };
+        let o = &mut self.o;
+        let mut changed = ui.checkbox(&mut o.num_on, t("Pakai nomor urut", "Add serial numbers")).changed();
+        if o.num_on {
+            changed |= ui.checkbox(&mut o.num_label, "\"No. \"").changed();
+            egui::Grid::new("nomor_grid").num_columns(2).show(ui, |ui| {
+                for (label, v, max) in [(t("Mulai dari", "Start at"), &mut o.num_start, 9_999_999),
+                    (t("Jumlah", "Count"), &mut o.num_count, 20_000), (t("Digit", "Digits"), &mut o.num_digits, 12)] {
+                    ui.label(label);
+                    changed |= ui.add(egui::DragValue::new(v).update_while_editing(false).range(1..=max)).changed();
+                    ui.end_row();
+                }
+                for (label, v) in [(t("Dari kiri", "From left"), &mut o.num_x), (t("Dari bawah", "From bottom"), &mut o.num_y)] {
+                    ui.label(label);
+                    let drag = egui::DragValue::new(v).update_while_editing(false).range(0.0..=1000.0).unit();
+                    changed |= ui.add(drag).changed();
+                    ui.end_row();
+                }
+                ui.label(t("Ukuran huruf", "Font size"));
+                let drag = egui::DragValue::new(&mut o.num_size).update_while_editing(false).range(4.0..=72.0).suffix(" pt");
+                changed |= ui.add(drag).changed();
+                ui.end_row();
+            });
+        }
+        self.dirty |= changed;
+    }
+
+    /// Alat: pecah halaman besar ke beberapa lembar
+    fn tile_window(&mut self, ui: &mut egui::Ui) {
+        let t = crate::tile::Tile {
+            paper: if self.o.width > 0.0 && self.o.height > 0.0 { (self.o.width, self.o.height) } else { (320.0, 450.0) },
+            width: self.tile.0,
+            overlap: self.tile.1,
+            margin: self.tile.2,
+        };
+        ui.label(format!("{}: {:.0} × {:.0} mm", self.t("Kertas", "Paper"), t.paper.0, t.paper.1));
+        egui::Grid::new("tile_grid").num_columns(2).show(ui, |ui| {
+            let (a, b) = (self.t("Lebar poster (0 = asli)", "Poster width (0 = original)"), self.t("Sambungan", "Overlap"));
+            let rows = [(a, &mut self.tile.0, 20000.0), (b, &mut self.tile.1, 100.0),
+                ("Margin", &mut self.tile.2, 50.0)];
+            for (label, v, max) in rows {
+                ui.label(label);
+                ui.add(egui::DragValue::new(v).update_while_editing(false).range(0.0..=max).unit());
+                ui.end_row();
+            }
+        });
+        let Some(input) = self.input.clone() else {
+            ui.label(self.t("Buka file dulu", "Open a file first"));
+            return;
+        };
+        let w = if t.width > 0.0 { t.width } else { self.src.0 };
+        let size = (w, w * self.src.1 / self.src.0.max(1.0));
+        let (_, cols, rows) = crate::tile::grid(size, t);
+        ui.label(format!("{:.0} × {:.0} mm = {cols} × {rows} = {} {}", size.0, size.1, cols * rows,
+            self.t("lembar per halaman", "sheets per page")));
+        if ui.button("Export PDF...").clicked() {
+            let dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("tile.pdf");
+            if let Some(output) = dialog.save_file() {
+                if output == input {
+                    self.status = self.t("Nama harus beda dengan file asal", "Use a different file name").into();
+                } else {
+                    let result = crate::tile::export(&input.to_string_lossy(), &output.to_string_lossy(), t);
+                    self.status = match result {
+                        Ok(()) => format!("OK: {}", output.display()),
+                        Err(e) => e.to_string(),
+                    };
+                }
+            }
+        }
+        ui.label(&self.status);
     }
 
     fn pair(&self) -> bool {
@@ -621,7 +910,13 @@ impl App {
             let (stack, repeat) = (self.kind == Kind::Stack, self.kind == Kind::Repeat);
             Mode::Nup { input, output, cols, rows, gap, stack, repeat, o }
         };
-        match std::fs::create_dir_all(temp_dir()).map_err(Into::into).and_then(|_| run(mode)) {
+        match std::fs::create_dir_all(temp_dir()).map_err(Into::into).and_then(|_| run(mode)).and_then(|_| {
+            if !self.sheet_on {
+                return Ok(());
+            }
+            let pdf = temp_dir().join("preview.pdf").to_string_lossy().into_owned();
+            stick::export(&pdf, &pdf, &self.sheet_stick, None)
+        }) {
             Ok(()) => {
                 self.ready = true;
             }
@@ -766,11 +1061,15 @@ fn renderer() -> &'static Mutex<Sender<Job>> {
 
 fn render_page(dir: &Path, page: usize, px: u32) -> Res<egui::ColorImage> {
     let _t = Timer("render preview", std::time::Instant::now());
+    render_file(dir.join("preview.pdf"), page, px)
+}
+
+fn render_file(path: PathBuf, page: usize, px: u32) -> Res<egui::ColorImage> {
     let (reply, answer) = channel();
     renderer()
         .lock()
         .map_err(|_| "renderer rusak")?
-        .send((dir.join("preview.pdf"), page - 1, px as i32, reply))?;
+        .send((path, page - 1, px as i32, reply))?;
     Ok(answer.recv()??)
 }
 
@@ -816,7 +1115,7 @@ impl eframe::App for App {
                         self.save_config();
                     }
                     if ui.button(self.t("Tambah file", "Add file")).clicked() {
-                        if let Some(f) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).pick_file() {
+                        if let Some(f) = rfd::FileDialog::new().add_filter("PDF / JPG / PNG", &["pdf", "jpg", "jpeg", "png"]).pick_file() {
                             self.load_file(f);
                         }
                     }
@@ -848,6 +1147,14 @@ impl eframe::App for App {
                 ui.menu_button("Tools", |ui| {
                     if ui.button(self.t("Hitungan bahan...", "Paper estimate...")).clicked() {
                         self.tools = true;
+                        ui.close_menu();
+                    }
+                    if ui.button(self.t("Nomor & teks...", "Text & numbers...")).clicked() {
+                        self.number_open = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Tile poster...").clicked() {
+                        self.tile_open = true;
                         ui.close_menu();
                     }
                     ui.separator();
@@ -882,7 +1189,7 @@ impl eframe::App for App {
                 // baris "label + angka mm"
                 let mm = |ui: &mut egui::Ui, label: &str, v: &mut f32, min: f32, max: f32| {
                     ui.label(label);
-                    let drag = egui::DragValue::new(v).update_while_editing(false).range(min..=max).speed(0.1).max_decimals(2).suffix(" mm");
+                    let drag = egui::DragValue::new(v).update_while_editing(false).range(min..=max).speed(0.1).max_decimals(2).unit();
                     let changed = ui.add(drag).changed();
                     ui.end_row();
                     changed
@@ -945,7 +1252,7 @@ impl eframe::App for App {
                             ui.horizontal(|ui| {
                                 ui.label(self.t("Tebal punggung", "Spine width"));
                                 let drag = egui::DragValue::new(&mut self.spine).update_while_editing(false)
-                                    .range(0.0..=100.0).speed(0.1).suffix(" mm");
+                                    .range(0.0..=100.0).speed(0.1).unit();
                                 changed |= ui.add(drag).changed();
                             });
                         }
@@ -1235,6 +1542,25 @@ impl eframe::App for App {
             .default_pos(pos2(360.0, 140.0))
             .show(ctx, |ui| self.estimate(ui));
         self.tools = open;
+        let mut open = self.number_open;
+        egui::Window::new(self.t("Nomor & teks", "Text & numbers"))
+            .id(egui::Id::new("jendela_nomor"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(pos2(340.0, 90.0))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.number_window(ui));
+            });
+        self.number_open = open;
+        let mut open = self.tile_open;
+        egui::Window::new("Tile poster")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(pos2(380.0, 160.0))
+            .show(ctx, |ui| self.tile_window(ui));
+        self.tile_open = open;
     }
 }
 

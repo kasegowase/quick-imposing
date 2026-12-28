@@ -13,6 +13,8 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin/lib"
 install -m755 target/release/imposisi "$APPDIR/usr/bin/imposisi"
 cp "$PDFIUM" "$APPDIR/usr/bin/lib/"
+mkdir -p "$APPDIR/usr/share/metainfo"
+cp packaging/quick-imposing.appdata.xml "$APPDIR/usr/share/metainfo/"
 cp packaging/quick-imposing.desktop packaging/quick-imposing.svg "$APPDIR/"
 ln -s usr/bin/imposisi "$APPDIR/AppRun"
 # ikon PNG untuk .DirIcon

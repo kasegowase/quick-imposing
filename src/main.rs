@@ -4,6 +4,10 @@ use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use std::error::Error;
 
 mod gui;
+mod images;
+mod tile;
+mod stick;
+mod units;
 mod layout;
 mod update;
 use layout::{plan, Cfg, Kind};
@@ -108,6 +112,26 @@ struct Opts {
     /// Cetak bolak-balik untuk nup
     #[arg(long)]
     duplex: bool,
+    /// Nomorator di Step & Repeat
+    #[arg(long)]
+    num_on: bool,
+    #[arg(long, default_value_t = 1)]
+    num_start: usize,
+    /// Jumlah nomor yang dicetak
+    #[arg(long, default_value_t = 100)]
+    num_count: usize,
+    #[arg(long, default_value_t = 4)]
+    num_digits: usize,
+    /// Posisi nomor dari kiri bawah hasil jadi (mm)
+    #[arg(long, default_value_t = 5.0)]
+    num_x: f32,
+    #[arg(long, default_value_t = 5.0)]
+    num_y: f32,
+    #[arg(long, default_value_t = 10.0)]
+    num_size: f32,
+    /// Awali nomor dengan "No. "
+    #[arg(long)]
+    num_label: bool,
     /// Tambah tanda potong
     #[arg(long)]
     marks: bool,
@@ -213,6 +237,7 @@ fn to_xobject(doc: &mut Document, page: ObjectId) -> Res<Page> {
 /// Satu lembar hasil cetak
 #[derive(Default)]
 struct Sheet {
+    size: Option<(f32, f32)>, // kalau beda dari ukuran lembar lain
     ops: String,
     xobjects: Dictionary,
 }
@@ -336,6 +361,21 @@ impl Sheet {
         self.ops += &format!("q BT 0 0 0 {k} k /F0 {size} Tf {x} {y} Td ({safe}) Tj ET Q\n");
     }
 
+    fn number(&mut self, t: [f32; 4], rot: bool, value: usize, o: Opts) {
+        let prefix = if o.num_label { "No. " } else { "" };
+        let text = format!("{prefix}{value:0width$}", width = o.num_digits.min(12));
+        let [x, y, w, _] = t;
+        let (matrix, size) = (
+            if rot {
+                format!("0 1 -1 0 {} {}", (x + w - o.num_y) * MM, (y + o.num_x) * MM)
+            } else {
+                format!("1 0 0 1 {} {}", (x + o.num_x) * MM, (y + o.num_y) * MM)
+            },
+            o.num_size,
+        );
+        self.ops += &format!("q BT 0 0 0 1 k /F0 {size} Tf {matrix} Tm ({text}) Tj ET Q\n");
+    }
+
     /// Lingkaran dengan garis silang, dalam warna registrasi
     fn target(&mut self, x: f32, y: f32, r: f32) {
         let (c, e) = (r * 0.5523, r * 1.5);
@@ -346,6 +386,16 @@ impl Sheet {
         }
         self.ops += &format!("{} {y} m {} {y} l {x} {} m {x} {} l S Q\n", x - e, x + e, y - e, y + e);
     }
+}
+
+/// Dengan nomorator, desain diulang sebanyak lembar yang dibutuhkan
+fn numbered<T: Copy>(list: Vec<T>, cfg: Cfg, src: (f32, f32), o: Opts) -> Vec<T> {
+    if !o.num_on || cfg.kind != Kind::Repeat || list.is_empty() {
+        return list;
+    }
+    let per = plan(cfg, 1, src).map_or(1, |p| p.sheets[0].len());
+    let unit = if cfg.duplex && list.len() > 1 { 2 } else { 1 };
+    list[..unit].repeat(o.num_count.div_ceil(per).max(1))
 }
 
 fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: f32, o: Opts)
@@ -366,6 +416,7 @@ fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: 
     let cfg = Cfg { kind, paper: (o.width, o.height), item: (o.item_w, o.item_h), cols, rows,
         margin, offset, up: o.up, gap, duplex: o.duplex,
         front_only: o.part == 2 && o.cover_single, bleed: o.bleed, section: o.section, fold_gap: o.fold_gap };
+    let pages = numbered(pages, cfg, (tw / MM, th / MM), o);
     let p = plan(cfg, pages.len(), (tw / MM, th / MM))
         .map_err(|_| "halaman tidak muat: perbesar kertas atau kurangi margin")?;
     let name: String = std::path::Path::new(input).file_name().unwrap_or_default()
@@ -385,6 +436,17 @@ fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: 
                 s.line(l, o.mark_w);
             }
         }
+        let two = o.duplex && total > 1;
+        if o.num_on && kind == Kind::Repeat && !(two && n % 2 == 1) {
+            // urutan potong-tumpuk: tiap posisi berisi nomor berurutan ke bawah
+            let (sheet, count) = if two { (n / 2, total / 2) } else { (n, total) };
+            for (k, slot) in slots.iter().enumerate() {
+                let index = k * count + sheet;
+                if index < o.num_count {
+                    s.number(slot.trim, p.rot, o.num_start + index, o);
+                }
+            }
+        }
         s.extras(slots, p.w, p.h, &format!("{name}   {}/{total}", n + 1), o);
         s
     }).collect();
@@ -397,6 +459,7 @@ fn write(mut doc: Document, sheets: Vec<Sheet>, w: f32, h: f32, path: &str) -> R
     let mut kids: Vec<Object> = Vec::new();
     for s in sheets {
         let content = doc.add_object(Stream::new(Dictionary::new(), s.ops.into_bytes()));
+        let (w, h) = s.size.unwrap_or((w, h));
         let page = doc.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => root,
@@ -404,7 +467,11 @@ fn write(mut doc: Document, sheets: Vec<Sheet>, w: f32, h: f32, path: &str) -> R
             "Resources" => dictionary! {
                 "XObject" => s.xobjects,
                 "Font" => dictionary! { "F0" => dictionary! {
-                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => stick::FONTS[0],
+                }, "F1" => dictionary! {
+                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => stick::FONTS[1],
+                }, "F2" => dictionary! {
+                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => stick::FONTS[2],
                 } },
             },
             "Contents" => content,
@@ -417,7 +484,7 @@ fn write(mut doc: Document, sheets: Vec<Sheet>, w: f32, h: f32, path: &str) -> R
     }));
     let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => root };
     if let Ok(old) = doc.catalog() {
-        for key in ["OutputIntents", "OCProperties"] {
+        for key in ["OutputIntents", "OCProperties", "Metadata"] {
             if let Ok(value) = old.get(key.as_bytes()) {
                 catalog.set(key, value.clone());
             }
@@ -455,7 +522,7 @@ fn detect_bleed(path: &str, item: (f32, f32)) -> Option<f32> {
 }
 
 fn load(path: &str) -> Res<(Document, Vec<Page>)> {
-    let mut doc = Document::load(path)?;
+    let mut doc = if images::is_image(path) { images::to_document(path)? } else { Document::load(path)? };
     if doc.is_encrypted() {
         return Err("PDF terenkripsi belum didukung".into());
     }

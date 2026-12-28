@@ -1919,11 +1919,12 @@ dependencies = [
 
 [[package]]
 name = "imposisi"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "clap",
  "eframe",
  "egui_extras",
+ "image",
  "lopdf",
  "pdfium-render",
  "resvg 0.44.0",
