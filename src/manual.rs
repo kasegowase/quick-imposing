@@ -1,4 +1,4 @@
-#![allow(dead_code)] // sementara, sampai menu kliknya disambung
+#![allow(dead_code)] // simpan/muat .qimanual belum dipakai tampilan
 //! Modul terpisah untuk mode Manual (klik slot di preview, atur halaman, rotasi 90/180/270, dan mirror).
 //! Dirancang supaya gampang di-merge ke `layout.rs`, `main.rs`, dan `gui.rs` saat fitur sudah mantap.
 

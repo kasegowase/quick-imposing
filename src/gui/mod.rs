@@ -13,6 +13,7 @@ mod widgets;
 mod forms;
 mod config;
 mod render;
+mod manual;
 
 use theme::*;
 use draw::*;
@@ -34,6 +35,10 @@ struct App {
     src: (f32, f32),
     pages: usize,
     kind: Kind,
+    manual_on: bool, // mode Manual menumpang di atas `kind`
+    manual: crate::manual::ManualState,
+    manual_per: usize, // mata per lembar saat diedit
+    manual_pos: Option<egui::Pos2>, // jendela mata terbuka
     custom_paper: bool,
     custom_item: bool,
     cols: usize,
@@ -115,7 +120,7 @@ impl App {
         let (stamp_tx, stamp_rx) = channel();
         Self {
             version: 0, cache: HashMap::new(), pending: None, tx, rx,
-            input: None, src: (148.0, 210.0), pages: 16, kind: Kind::Nup,
+            input: None, src: (148.0, 210.0), pages: 16, kind: Kind::Nup, manual_on: false, manual: Default::default(), manual_per: 0, manual_pos: None,
             custom_paper: true, custom_item: false, cols: 2, rows: 2, auto_grid: true, gap: 4.0,
             saddle_gap: 0.0, section: 16, numbers: false, scroll: 0.0, pzoom: 1.0,
             zoom: saved.split_whitespace().nth(2).and_then(|z| z.parse().ok()).unwrap_or(1.3),
@@ -280,7 +285,7 @@ impl App {
     /// Alat: hitungan bahan
     fn estimate(&mut self, ui: &mut egui::Ui, ct: CardTheme) {
         let repeat = self.kind == Kind::Repeat;
-        let calc = plan(self.cfg(), self.chosen().len(), self.src).ok().map(|p| {
+        let calc = self.sheet_plan().ok().map(|p| {
             let per = p.sheets[0].len();
             // dengan nomorator, jumlah lembar sudah ditentukan jumlah nomor
             let fixed = repeat && self.o.num_on;
@@ -761,6 +766,7 @@ impl App {
         self.sheet = 0;
         self.dirty = false;
         self.status.clear();
+        self.manual_clear();
     }
 
     fn preview_reset(&mut self) {
@@ -927,11 +933,12 @@ impl App {
     }
 
     /// Satu sisi lembar: preview asli kalau ada PDF, skema kalau belum
-    fn side(&self, ui: &mut egui::Ui, p: &layout::Plan, index: usize, k: f32) {
+    fn side(&mut self, ui: &mut egui::Ui, p: &layout::Plan, index: usize, k: f32) {
         let sheet = Rect::from_min_size(ui.cursor().min, vec2(p.w, p.h) * k);
         ui.painter().add(shadow(14.0, 34.0, 100).as_shape(sheet, egui::Rounding::ZERO));
         if self.input.is_none() {
             self.schematic(ui, p, k, index);
+            self.manual_click(ui, p, index, sheet, k);
             return;
         }
         let Some(Some(tex)) = self.cache.get(&(self.version, index, self.px())) else {
@@ -939,17 +946,22 @@ impl App {
             return;
         };
         let area = ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(p.w, p.h) * k)).rect;
+        self.manual_click(ui, p, index, area, k);
         if !self.numbers {
             return;
         }
+        let mirrored = self.sheet_edits().is_some_and(|e| e.mirrored(index));
         let (_, bg, _, _, _, accent) = THEMES[self.theme];
         let on = rgb(if self.theme == 0 { 0xffffff } else { bg });
         for s in &p.sheets[index] {
-            let [x, y, w, h] = s.trim;
+            let [mut x, y, w, h] = s.trim;
+            if mirrored {
+                x = p.w - x - w;
+            }
             let center = pos2(area.left() + (x + w / 2.0) * k, area.bottom() - (y + h / 2.0) * k);
             let size = w.min(h) * k * 0.14;
             ui.painter().circle_filled(center, size, rgb(accent));
-            page_number(ui.painter(), center, s, size, on, &self.chosen());
+            page_number(ui.painter(), center, s, size, on, &self.chosen(), 0.0);
         }
     }
 
@@ -1106,13 +1118,14 @@ impl App {
             Mode::Nup { input, output, cols, rows, gap, stack, repeat, o }
         };
         let sheet_stick = self.sheet_on.then(|| self.sheet_stick.clone());
+        let edits = self.sheet_edits().cloned();
         let (tx, ctx) = (self.gen_tx.clone(), ctx.clone());
         self.gen_busy = true;
         std::thread::spawn(move || {
             let _t = Timer("proses imposisi", std::time::Instant::now());
             let result = std::fs::create_dir_all(temp_dir())
                 .map_err(|e| e.to_string())
-                .and_then(|_| run(mode, sheet_stick.as_ref(), None).map_err(|e| e.to_string()))
+                .and_then(|_| run(mode, sheet_stick.as_ref(), edits.as_ref()).map_err(|e| e.to_string()))
                 .map(|()| pdf_path.clone());
             if result.is_err() {
                 let _ = std::fs::remove_file(&pdf_path);
@@ -1166,27 +1179,53 @@ impl App {
         let ink = Color32::from_rgb(110, 117, 129);
         painter.rect_filled(area.rect, 0.0, Color32::WHITE);
         let slots = &p.sheets[index];
-        for s in slots {
+        let edits = self.sheet_edits();
+        let flipped = edits.is_some_and(|e| e.mirrored(index));
+        let across = |x: f32| if flipped { p.w - x } else { x };
+        for (n, s) in slots.iter().enumerate() {
             let [x, y, w, h] = s.trim;
-            let r = Rect::from_two_pos(at(x, y), at(x + w, y + h));
+            let r = Rect::from_two_pos(at(across(x), y), at(across(x + w), y + h));
             painter.rect(r, 0.0, Color32::from_rgb(236, 237, 240), Stroke::new(1.0_f32, edge));
-            page_number(&painter, r.center(), s, r.width().min(r.height()) * 0.28, ink, &self.chosen());
+            let ov = edits.and_then(|e| e.slots.get(&(index, n)));
+            let (deg, slot_mirror) = ov.map_or((0, false), |v| (v.rot_deg, v.mirror));
+            // diputar 90/270: isi mengecil, gambarkan ukurannya
+            if deg % 180 == 90 {
+                let fit = (r.width() / r.height()).min(r.height() / r.width());
+                let inner = Rect::from_center_size(r.center(), vec2(r.height(), r.width()) * fit);
+                painter.rect_stroke(inner, 0.0, Stroke::new(1.0_f32, ink));
+            }
+            let mirrored = slot_mirror != flipped;
+            let angle = f32::from(deg).to_radians() * if mirrored { -1.0 } else { 1.0 };
+            let size = r.width().min(r.height()) * 0.28;
+            page_number(&painter, r.center(), s, size, ink, &self.chosen(), angle);
+            if deg != 0 || mirrored {
+                let mut note = Vec::new();
+                if deg != 0 {
+                    note.push(format!("{deg}°"));
+                }
+                if mirrored {
+                    note.push(self.t("cermin", "mirror").to_string());
+                }
+                painter.text(r.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, note.join(" · "),
+                    FontId::proportional((size * 0.4).max(9.0)), ink);
+            }
         }
         if self.o.marks {
             for [a, b, c, d] in layout::marks(slots, (p.w, p.h), self.o.bleed, self.o.mark_off, self.o.mark_len) {
-                painter.line_segment([at(a, b), at(c, d)], Stroke::new(1.0_f32, Color32::BLACK));
+                painter.line_segment([at(across(a), b), at(across(c), d)], Stroke::new(1.0_f32, Color32::BLACK));
             }
         }
     }
 }
 
 /// Nomor halaman; diputar 180 derajat kalau dicetak kebalik
-fn page_number(painter: &egui::Painter, center: egui::Pos2, slot: &layout::Slot, size: f32, color: Color32, map: &[usize]) {
+fn page_number(painter: &egui::Painter, center: egui::Pos2, slot: &layout::Slot, size: f32, color: Color32, map: &[usize], turn: f32) {
     let label = slot.page.map_or("-".to_string(), |n| (map.get(n).copied().unwrap_or(n) + 1).to_string());
     let galley = painter.layout_no_wrap(label, FontId::proportional(size), color);
     let half = galley.size() / 2.0;
-    let angle = if slot.flip { std::f32::consts::PI } else { 0.0 };
-    let pos = if slot.flip { center + half } else { center - half };
+    let angle = turn + if slot.flip { std::f32::consts::PI } else { 0.0 };
+    // putar di tengah teks
+    let pos = center - egui::emath::Rot2::from_angle(angle) * half;
     painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
 }
 
@@ -1208,6 +1247,9 @@ impl eframe::App for App {
         let (_, bg, _, _, _, accent) = THEMES[self.theme];
         let on = rgb(if self.theme == 0 { 0xffffff } else { bg });
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) {
+            if self.input.is_some() {
+                self.manual_clear();
+            }
             self.load_file(path);
         }
         // pindah kolom (Tab) langsung memblok isinya, jadi tinggal ketik
@@ -1262,6 +1304,9 @@ impl eframe::App for App {
                 .fill(rgb(accent));
             if ui.add(add).clicked() {
                 if let Some(f) = rfd::FileDialog::new().add_filter("PDF / JPG / PNG", &["pdf", "jpg", "jpeg", "png"]).pick_file() {
+                    if self.input.is_some() {
+                        self.manual_clear();
+                    }
                     self.load_file(f);
                 }
             }
@@ -1287,7 +1332,7 @@ impl eframe::App for App {
         let (compact, opsi_w, _) = panel_widths(ctx.screen_rect().width());
         let opsi_pad_x = if compact { 4.0 } else { 6.0 };
 
-        let p0 = plan(self.cfg(), self.chosen().len(), self.src);
+        let p0 = self.sheet_plan();
         let total0 = p0.as_ref().map_or(1, |p| p.sheets.len());
         self.sheet = self.sheet.min(total0 - 1);
         if let Ok(p) = &p0 {
@@ -1471,20 +1516,31 @@ impl eframe::App for App {
                         (Kind::Perfect, "Perfect Bound"),
                         (Kind::Stack, "Cut & Stack"),
                     ];
-                    let current = modes.iter().find(|(k, _)| *k == self.kind).map_or("N-Up", |(_, name)| *name);
+                    let current = if self.manual_on { "Manual" } else {
+                        modes.iter().find(|(k, _)| *k == self.kind).map_or("N-Up", |(_, name)| *name)
+                    };
                     egui::ComboBox::from_id_salt("mode_combo")
                         .selected_text(current)
                         .width((ui.available_width() - if compact { 6.0 } else { 8.0 }).max(40.0))
                         .show_ui(ui, |ui| {
                             for (kind, name) in modes {
-                                let selected = self.kind == kind;
+                                let selected = !self.manual_on && self.kind == kind;
                                 if ui.selectable_label(selected, name).clicked() && !selected {
                                     self.kind = kind;
+                                    self.manual_on = false;
                                     self.sheet = 0;
                                     changed = true;
                                 }
                             }
+                            // susunan mode yang sedang aktif jadi titik awal
+                            if ui.selectable_label(self.manual_on, "Manual").clicked() && !self.manual_on {
+                                self.manual_on = true;
+                                changed = true;
+                            }
                         });
+                    if self.manual_on {
+                        changed |= self.manual_controls(ui);
+                    }
                 });
                 let saddle = self.folded();
                 card(ui, 2, self.t("Kertas & ukuran", "Paper & size"), "kertas", true, |ui| {
@@ -1549,7 +1605,7 @@ impl eframe::App for App {
                     let label = self.t("Kolom/baris otomatis", "Auto columns/rows");
                     changed |= ui.checkbox(&mut self.auto_grid, label).changed();
                     if self.auto_grid {
-                        if let Ok(p) = plan(self.cfg(), self.chosen().len(), self.src) {
+                        if let Ok(p) = self.sheet_plan() {
                             let got = self.t("Dapat per lembar", "Per sheet");
                             ui.label(format!("{got}: {} × {} = {}", p.cols, p.rows, p.cols * p.rows));
                         }
@@ -1670,14 +1726,14 @@ impl eframe::App for App {
             if self.input.is_some() {
                 self.refresh_src();
             }
-            let total = plan(self.cfg(), self.chosen().len(), self.src).map_or(1, |p| p.sheets.len());
+            let total = self.sheet_plan().map_or(1, |p| p.sheets.len());
             self.sheet = self.sheet.min(total - 1);
             if self.input.is_some() {
                 self.start_generate(ctx);
             }
         }
 
-        let p = plan(self.cfg(), self.chosen().len(), self.src);
+        let p = self.sheet_plan();
         let total = p.as_ref().map_or(1, |p| p.sheets.len());
         self.sheet = self.sheet.min(total - 1);
 
@@ -1751,6 +1807,8 @@ impl eframe::App for App {
                 });
             });
         });
+
+        self.manual_windows(ctx);
 
         // jendela alat mengambang di atas tampilan utama
         let ct = CardTheme::from_index(self.theme);

@@ -1,0 +1,223 @@
+//! Mode Manual di tampilan: klik mata di preview, atur halaman, putar, dan cermin
+
+use super::*;
+use crate::manual::{ManualState, SlotOverride};
+
+impl App {
+    fn base_plan(&self) -> Result<layout::Plan, &'static str> {
+        plan(self.cfg(), self.chosen().len(), self.src)
+    }
+
+    fn has_edits(&self) -> bool {
+        !self.manual.slots.is_empty() || self.manual.sheets != 0
+    }
+
+    /// Jumlah mata per lembar berubah padahal sudah ada editan?
+    fn manual_conflict(&self, p: &layout::Plan) -> bool {
+        self.has_edits() && p.sheets[0].len() != self.manual_per
+    }
+
+    /// Editan yang dipakai preview dan export
+    pub(super) fn sheet_edits(&self) -> Option<&ManualState> {
+        let ok = self.manual_on && self.base_plan().is_ok_and(|p| !self.manual_conflict(&p));
+        ok.then_some(&self.manual)
+    }
+
+    /// Susunan yang tampil: otomatis, ditambah editan Manual kalau aktif
+    pub(super) fn sheet_plan(&self) -> Result<layout::Plan, &'static str> {
+        let mut p = self.base_plan()?;
+        if !self.manual_on || self.manual_conflict(&p) {
+            return Ok(p);
+        }
+        self.manual.resize(&mut p.sheets);
+        let count = self.chosen().len();
+        for (&(n, k), ov) in &self.manual.slots {
+            if let Some(slot) = p.sheets.get_mut(n).and_then(|s| s.get_mut(k)) {
+                slot.page = ov.page.filter(|&i| i < count);
+            }
+        }
+        Ok(p)
+    }
+
+    /// Buang editan isi mata (dipakai saat ganti file)
+    pub(super) fn manual_clear(&mut self) {
+        self.manual = ManualState::default();
+        self.manual_pos = None;
+    }
+
+    /// Tombol tambahan di kartu Mode. `true` = preview harus disusun ulang.
+    pub(super) fn manual_controls(&mut self, ui: &mut egui::Ui) -> bool {
+        let Ok(p) = self.sheet_plan() else { return false };
+        let mut changed = false;
+        ui.label(self.t("Klik mata di preview untuk mengatur.", "Click a slot in the preview."));
+        let step = if self.two_sided() { 2 } else { 1 };
+        let total = p.sheets.len();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(self.t("+ Lembar", "+ Sheet")).clicked() {
+                self.manual.sheets = total + step;
+                changed = true;
+            }
+            if ui.add_enabled(total > step, egui::Button::new(self.t("− Lembar", "− Sheet"))).clicked() {
+                self.manual.sheets = total - step;
+                let keep = self.manual.sheets;
+                self.manual.slots.retain(|(n, _), _| *n < keep);
+                changed = true;
+            }
+        });
+        if self.manual.sheets != 0 {
+            ui.label(format!("{}: {total}", self.t("Jumlah lembar dikunci", "Sheet count locked")));
+        }
+        let label = self.t("Cermin semua lembar", "Mirror all sheets");
+        changed |= ui.checkbox(&mut self.manual.mirror_file, label).changed();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(self.t("Kosongkan semua", "Clear all")).clicked() {
+                for (n, sheet) in p.sheets.iter().enumerate() {
+                    for k in 0..sheet.len() {
+                        let mut ov = self.manual.get(n, k, None);
+                        ov.page = None;
+                        self.manual.set(n, k, ov);
+                    }
+                }
+                self.manual.sheets = total;
+                changed = true;
+            }
+            if ui.button(self.t("Reset editan", "Reset edits")).clicked() {
+                self.manual_clear();
+                changed = true;
+            }
+        });
+        changed
+    }
+
+    /// Bikin mata bisa diklik dan tandai yang sedang dipilih
+    pub(super) fn manual_click(&mut self, ui: &mut egui::Ui, p: &layout::Plan, index: usize, area: Rect, k: f32) {
+        if self.sheet_edits().is_none() {
+            return;
+        }
+        let mirrored = self.manual.mirrored(index);
+        for (n, slot) in p.sheets[index].iter().enumerate() {
+            let [mut x, y, w, h] = slot.trim;
+            if mirrored {
+                x = p.w - x - w;
+            }
+            let rect = Rect::from_min_size(pos2(area.left() + x * k, area.bottom() - (y + h) * k), vec2(w, h) * k);
+            let click = ui.interact(rect, ui.id().with(("mata", index, n)), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if click.clicked() {
+                self.manual.selected = Some((index, n));
+                // posisi awal di pojok kanan atas preview; sesudah itu ikut tempat terakhir
+                let view = ui.clip_rect();
+                self.manual_pos = Some(pos2(view.right() - 320.0, view.top() + 12.0));
+            }
+            let chosen = self.manual_pos.is_some() && self.manual.selected == Some((index, n));
+            if chosen || click.hovered() {
+                let width = if chosen { 3.0_f32 } else { 1.5 };
+                ui.painter().rect_stroke(rect, 0.0, Stroke::new(width, ui.visuals().selection.bg_fill));
+            }
+        }
+    }
+
+    /// Jendela pilihan mata, dan pertanyaan kalau jumlah mata berubah
+    pub(super) fn manual_windows(&mut self, ctx: &egui::Context) {
+        let Ok(base) = self.base_plan() else { return };
+        if !self.has_edits() {
+            self.manual_per = base.sheets[0].len();
+        }
+        if !self.manual_on {
+            self.manual_pos = None;
+            return;
+        }
+        if self.manual_conflict(&base) {
+            self.manual_pos = None;
+            let ct = CardTheme::from_index(self.theme);
+            let title = self.t("Jumlah mata berubah", "Slot count changed");
+            let center = ctx.screen_rect().center() - vec2(160.0, 120.0);
+            let mut open = true;
+            let (mut discard, mut leave) = (false, false);
+            tool_window(ctx, title, Some("jendela_mata_berubah"), WinIcon::Tile, ct, &mut open, 320.0, center, false, |ui| {
+                card_box(ui, ct, |ui| {
+                    card_kv_row(ui, ct, self.t("Mata per lembar", "Slots per sheet"),
+                        &format!("{} → {}", self.manual_per, base.sheets[0].len()));
+                    ui.label(egui::RichText::new(self.t("Editan lama tidak cocok lagi.", "Old edits no longer fit."))
+                        .size(12.5).color(ct.note));
+                });
+                discard = go_button(ui, ct, self.t("Hapus editan", "Discard edits"), true).clicked();
+                leave = card_sec_button(ui, ct, self.t("Simpan, matikan Manual", "Keep, leave Manual")).clicked();
+            });
+            if discard {
+                self.manual.slots.clear();
+                self.manual.sheets = 0;
+            }
+            // tombol × sama dengan "simpan editan"
+            if leave || !open {
+                self.manual_on = false;
+            }
+            if discard || !self.manual_on {
+                self.dirty = true;
+                ctx.request_repaint();
+            }
+            return;
+        }
+        let (Some(pos), Some((n, k))) = (self.manual_pos, self.manual.selected) else { return };
+        let Ok(p) = self.sheet_plan() else { return };
+        let Some(slot) = p.sheets.get(n).and_then(|s| s.get(k)) else {
+            self.manual_pos = None;
+            return;
+        };
+        let chosen = self.chosen();
+        let before = self.manual.slots.get(&(n, k)).copied()
+            .unwrap_or(SlotOverride { page: slot.page, ..Default::default() });
+        let mut ov = before;
+        let mut mirror_sheet = self.manual.mirrored(n);
+        let (mut open, mut reset, mut sheet_changed) = (true, false, false);
+        let title = format!("{} {} · {} {}", self.t("Lembar", "Sheet"), n + 1, self.t("mata", "slot"), k + 1);
+        let ct = CardTheme::from_index(self.theme);
+        tool_window(ctx, &title, Some("jendela_mata"), WinIcon::Tile, ct, &mut open, 300.0, pos, false, |ui| {
+            let mut blank = ov.page.is_none();
+            card_box(ui, ct, |ui| {
+                card_input_style(ui, ct);
+                if card_checkbox(ui, ct, &mut blank, self.t("Kosong", "Blank")).changed() {
+                    ov.page = (!blank).then_some(0);
+                }
+                if let (Some(&first), Some(&last)) = (chosen.first(), chosen.last()) {
+                    let mut number = ov.page.and_then(|i| chosen.get(i)).map_or(first, |&c| c) + 1;
+                    ui.add_enabled_ui(!blank, |ui| {
+                        let before = number;
+                        let drag = egui::DragValue::new(&mut number).update_while_editing(false)
+                            .range(first.min(last) + 1..=first.max(last) + 1);
+                        card_drag_row(ui, ct, self.t("Halaman", "Page"), drag);
+                        if number != before {
+                            ov.page = chosen.iter().position(|&c| c + 1 >= number).or(Some(chosen.len() - 1));
+                        }
+                    });
+                }
+            });
+            card_box(ui, ct, |ui| {
+                card_h3(ui, ct, self.t("Putar", "Rotate"));
+                let current = usize::from(ov.rot_deg / 90);
+                if let Some(i) = win_seg_idx(ui, ct, current, &["0°", "90°", "180°", "270°"]) {
+                    ov.rot_deg = [0, 90, 180, 270][i.min(3)];
+                }
+                card_checkbox(ui, ct, &mut ov.mirror, self.t("Cermin mata ini", "Mirror this slot"));
+                sheet_changed = card_checkbox(ui, ct, &mut mirror_sheet, self.t("Cermin lembar ini", "Mirror this sheet")).changed();
+            });
+            reset = card_sec_button(ui, ct, self.t("Kembalikan mata ini", "Reset this slot")).clicked();
+        });
+        if reset {
+            self.manual.slots.remove(&(n, k));
+        } else if ov != before {
+            // `set` ikut menaikkan jumlah lembar terkunci, padahal cuma isi mata yang berubah
+            self.manual.slots.insert((n, k), ov);
+        }
+        if sheet_changed && !self.manual.mirror_sheets.remove(&n) {
+            self.manual.mirror_sheets.insert(n);
+        }
+        if reset || ov != before || sheet_changed {
+            self.dirty = true;
+            ctx.request_repaint();
+        }
+        if !open {
+            self.manual_pos = None;
+        }
+    }
+}
