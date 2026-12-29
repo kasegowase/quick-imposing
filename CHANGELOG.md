@@ -2,6 +2,17 @@
 
 All notable changes to Quick Imposing are documented in this file.
 
+## [0.4.2] - 2026-12-30
+
+### Changed
+- **Preview zoom:** locked sheet header labels (`Sheet N` / `Front` / `Back`) to a single clipped line and top-aligned columns so zooming in does not wrap text or shift sheets vertically.
+- **Paper & size:** moved the `Keep proportions` (`Proporsional`) checkbox to the bottom of `Paper & size`, below `From page`.
+- **Paper & size:** added spacing and a separator between `Print sheet` and `Finished size` so both sections read clearly as separate groups.
+- **Sidebar order:** swapped `Bleed` (now #4) and `Margins & gaps` (now #5).
+
+### Fixed
+- **Windows build:** replaced `if cfg!(windows)` with `#[cfg(windows)]` / `#[cfg(not(windows))]` around `migrate_config` in `src/gui.rs`.
+
 ## [0.4.1] - 2026-12-29
 
 ### Fixed

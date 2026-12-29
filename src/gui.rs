@@ -2592,6 +2592,9 @@ impl eframe::App for App {
                 card(ui, 2, self.t("Kertas & ukuran", "Paper & size"), "kertas", true, |ui| {
                     let title = self.t("Kertas cetak", "Print sheet");
                     changed |= size_picker(ui, title, PAPERS, &mut self.o.width, &mut self.o.height, &mut self.custom_paper, (320.0, 450.0), self.en, "kertas", &mut self.sizes[0], &mut self.size_names[0]);
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(4.0);
                     let title = self.t("Ukuran jadi", "Finished size");
                     changed |= size_picker(ui, title, ITEMS, &mut self.o.item_w, &mut self.o.item_h, &mut self.custom_item, (148.0, 210.0), self.en, "jadi", &mut self.sizes[1], &mut self.size_names[1]);
                     ui.horizontal(|ui| {
@@ -2606,6 +2609,12 @@ impl eframe::App for App {
                             ui.label(self.t("sampai", "to"));
                             changed |= ui.add(egui::DragValue::new(&mut self.o.to).update_while_editing(false).range(self.o.from..=self.file_pages)).changed();
                         });
+                    }
+                    let mut keep = !self.o.stretch;
+                    let label = self.t("Proporsional", "Keep proportions");
+                    if ui.checkbox(&mut keep, label).changed() {
+                        self.o.stretch = !keep;
+                        changed = true;
                     }
                 });
                 card(ui, 3, self.t("Susunan", "Layout"), "susunan", true, |ui| {
@@ -2655,7 +2664,39 @@ impl eframe::App for App {
                         changed |= ui.add(egui::DragValue::new(&mut self.rows).update_while_editing(false).range(1..=12)).changed();
                     });
                 });
-                card(ui, 4, self.t("Margin & jarak", "Margins & gaps"), "margin", false, |ui| {
+                card(ui, 4, "Bleed", "bleed", false, |ui| {
+                    egui::Grid::new("bleed_grid").num_columns(2).show(ui, |ui| {
+                        changed |= mm(ui, "Bleed", &mut self.o.bleed, 0.0, 20.0);
+                    });
+                    let (file, grow) = (self.t("Sudah ada di file", "Already in file"), self.t("Perbesar", "Enlarge"));
+                    let mut source = if self.o.mirror { 2 } else if self.o.make_bleed { 1 } else { 0 };
+                    if seg(ui, &mut source, &[(0, file), (1, grow), (2, "Mirror")]) {
+                        self.o.make_bleed = source == 1;
+                        self.o.mirror = source == 2;
+                        changed = true;
+                    }
+                    if self.input.is_some() {
+                        if ui.button(self.t("Deteksi bleed file", "Detect file bleed")).clicked() {
+                            let item = (self.o.item_w, self.o.item_h);
+                            let path = self.original_input().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                            match crate::detect_bleed(&path, item) {
+                                Some(b) => {
+                                    (self.o.bleed, self.o.make_bleed, self.o.mirror) = (b, false, false);
+                                    self.bleed_status = format!("Bleed: {b} mm");
+                                    changed = true;
+                                }
+                                None => {
+                                    self.bleed_status = self.t("Tidak terbaca: pilih Ukuran jadi dulu",
+                                        "Not found: choose a Finished size first").into();
+                                }
+                            }
+                        }
+                        if !self.bleed_status.is_empty() {
+                            ui.label(&self.bleed_status);
+                        }
+                    }
+                });
+                card(ui, 5, self.t("Margin & jarak", "Margins & gaps"), "margin", false, |ui| {
                     ui.horizontal(|ui| {
                         egui::Grid::new("margin_grid").num_columns(2).show(ui, |ui| {
                             let names = [self.t("Margin atas", "Top margin"), self.t("Margin bawah", "Bottom margin"),
@@ -2702,44 +2743,6 @@ impl eframe::App for App {
                         changed |= mm(ui, sx, &mut self.o.shift_x, -50.0, 50.0);
                         changed |= mm(ui, sy, &mut self.o.shift_y, -50.0, 50.0);
                     });
-                });
-                card(ui, 5, "Bleed", "bleed", false, |ui| {
-                    egui::Grid::new("bleed_grid").num_columns(2).show(ui, |ui| {
-                        changed |= mm(ui, "Bleed", &mut self.o.bleed, 0.0, 20.0);
-                    });
-                    let (file, grow) = (self.t("Sudah ada di file", "Already in file"), self.t("Perbesar", "Enlarge"));
-                    let mut source = if self.o.mirror { 2 } else if self.o.make_bleed { 1 } else { 0 };
-                    if seg(ui, &mut source, &[(0, file), (1, grow), (2, "Mirror")]) {
-                        self.o.make_bleed = source == 1;
-                        self.o.mirror = source == 2;
-                        changed = true;
-                    }
-                    if self.input.is_some() {
-                        if ui.button(self.t("Deteksi bleed file", "Detect file bleed")).clicked() {
-                            let item = (self.o.item_w, self.o.item_h);
-                            let path = self.original_input().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                            match crate::detect_bleed(&path, item) {
-                                Some(b) => {
-                                    (self.o.bleed, self.o.make_bleed, self.o.mirror) = (b, false, false);
-                                    self.bleed_status = format!("Bleed: {b} mm");
-                                    changed = true;
-                                }
-                                None => {
-                                    self.bleed_status = self.t("Tidak terbaca: pilih Ukuran jadi dulu",
-                                        "Not found: choose a Finished size first").into();
-                                }
-                            }
-                        }
-                        if !self.bleed_status.is_empty() {
-                            ui.label(&self.bleed_status);
-                        }
-                    }
-                    let mut keep = !self.o.stretch;
-                    let label = self.t("Proporsional", "Keep proportions");
-                    if ui.checkbox(&mut keep, label).changed() {
-                        self.o.stretch = !keep;
-                        changed = true;
-                    }
                 });
                 card(ui, 6, self.t("Tanda potong", "Crop marks"), "tanda", false, |ui| {
                     let label = self.t("Tampilkan", "Show");
@@ -2825,7 +2828,7 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.add_space(pad.x);
                     for index in shown {
-                        ui.vertical(|ui| {
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                             if self.pair() {
                                 let name = if !self.two_sided() {
                                     format!("{} {}", self.t("Lembar", "Sheet"), index + 1)
@@ -2834,7 +2837,15 @@ impl eframe::App for App {
                                 } else {
                                     self.t("Belakang", "Back").to_string()
                                 };
-                                ui.label(name);
+                                let label_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+                                let (rect, _) = ui.allocate_exact_size(vec2((p.w * k).max(1.0), label_h), egui::Sense::hover());
+                                ui.painter().with_clip_rect(rect).text(
+                                    rect.left_center(),
+                                    egui::Align2::LEFT_CENTER,
+                                    name,
+                                    egui::TextStyle::Body.resolve(ui.style()),
+                                    ui.visuals().text_color(),
+                                );
                             }
                             self.side(ui, &p, index, k);
                         });
