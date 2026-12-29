@@ -1,7 +1,9 @@
+#![allow(dead_code)] // sementara, sampai menu kliknya disambung
 //! Modul terpisah untuk mode Manual (klik slot di preview, atur halaman, rotasi 90/180/270, dan mirror).
 //! Dirancang supaya gampang di-merge ke `layout.rs`, `main.rs`, dan `gui.rs` saat fitur sudah mantap.
 
-use std::collections::BTreeMap;
+use crate::layout::Slot;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Pengaturan satu kotak (slot) pada lembar tertentu.
@@ -42,6 +44,8 @@ pub struct ManualState {
     pub selected: Option<SlotKey>,
     pub sheets: usize,
     pub slots: BTreeMap<SlotKey, SlotOverride>,
+    pub mirror_file: bool,
+    pub mirror_sheets: BTreeSet<usize>,
 }
 
 impl ManualState {
@@ -119,38 +123,51 @@ impl ManualState {
         );
     }
 
-    /// Hitung matriks PDF `cm` untuk rotasi 90/180/270 dan/atau mirror di dalam kotak `(x, y, w, h)`.
+    /// Samakan jumlah lembar. `sheets` = 0 berarti ikut susunan otomatis.
+    /// Lembar tambahan meniru posisi mata sisi yang sama, isinya kosong.
+    pub fn resize(&self, list: &mut Vec<Vec<Slot>>) {
+        if self.sheets == 0 || list.is_empty() {
+            return;
+        }
+        list.truncate(self.sheets);
+        while list.len() < self.sheets {
+            let like = if list.len() % 2 == 1 && list.len() > 1 { 1 } else { 0 };
+            let mut sheet = list[like].clone();
+            sheet.iter_mut().for_each(|slot| slot.page = None);
+            list.push(sheet);
+        }
+    }
+
+    pub fn mirrored(&self, sheet: usize) -> bool {
+        // cermin per lembar membalik lagi cermin per file
+        self.mirror_file != self.mirror_sheets.contains(&sheet)
+    }
+
+    /// Matriks PDF `cm`: putar searah jarum jam lalu cerminkan kiri-kanan, berporos di tengah kotak.
     pub fn pdf_transform(x: f32, y: f32, w: f32, h: f32, rot_deg: u16, mirror: bool) -> [f32; 6] {
-        let rot = (rot_deg % 360) / 90 * 90;
-        let (mut a, mut b, mut c, mut d) = match rot {
-            90 => (0.0, 1.0, -1.0, 0.0),
+        let (mut a, b, mut c, d): (f32, f32, f32, f32) = match rot_deg % 360 {
+            90 => (0.0, -1.0, 1.0, 0.0),
             180 => (-1.0, 0.0, 0.0, -1.0),
-            270 => (0.0, -1.0, 1.0, 0.0),
+            270 => (0.0, 1.0, -1.0, 0.0),
             _ => (1.0, 0.0, 0.0, 1.0),
         };
         if mirror {
             a = -a;
-            b = -b;
+            c = -c;
         }
-        let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        for (px, py) in corners {
-            let tx = a * px + c * py;
-            let ty = b * px + d * py;
-            if tx < min_x {
-                min_x = tx;
-            }
-            if ty < min_y {
-                min_y = ty;
-            }
-        }
-        [a, b, c, d, x - min_x, y - min_y]
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        [a, b, c, d, cx - a * cx - c * cy, cy - b * cx - d * cy]
     }
 
     /// Format ringkas untuk disimpan ke file `.qimanual` (opsional).
     pub fn serialize(&self) -> String {
         let mut out = format!("sheets={}\n", self.sheets.max(1));
+        if self.mirror_file {
+            out.push_str("mirror_file\n");
+        }
+        for s in &self.mirror_sheets {
+            out.push_str(&format!("mirror_sheet={s}\n"));
+        }
         for ((s, k), ov) in &self.slots {
             let p = ov.page.map_or_else(|| "-".to_string(), |v| v.to_string());
             out.push_str(&format!("{s}:{k}={p},{},{}\n", ov.rot_deg % 360, u8::from(ov.mirror)));
@@ -164,6 +181,8 @@ impl ManualState {
             selected: Some((0, 0)),
             sheets: 1,
             slots: BTreeMap::new(),
+            mirror_file: false,
+            mirror_sheets: BTreeSet::new(),
         };
         for line in text.lines() {
             let line = line.trim();
@@ -174,6 +193,14 @@ impl ManualState {
                 if let Ok(n) = rest.parse::<usize>() {
                     st.sheets = n.max(1);
                 }
+                continue;
+            }
+            if line == "mirror_file" {
+                st.mirror_file = true;
+                continue;
+            }
+            if let Some(n) = line.strip_prefix("mirror_sheet=") {
+                st.mirror_sheets.extend(n.parse::<usize>().ok());
                 continue;
             }
             let Some((lhs, rhs)) = line.split_once('=') else { continue };
@@ -229,6 +256,25 @@ mod tests {
 
         let m = ManualState::pdf_transform(10.0, 20.0, 100.0, 50.0, 90, true);
         assert!(m.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn putar_searah_jarum_jam_di_tengah_kotak() {
+        let m = ManualState::pdf_transform(10.0, 20.0, 100.0, 100.0, 90, false);
+        let at = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        assert_eq!(at(60.0, 70.0), (60.0, 70.0)); // tengah diam
+        assert_eq!(at(60.0, 120.0), (110.0, 70.0)); // atas pindah ke kanan
+    }
+
+    #[test]
+    fn cermin_per_file_dan_per_lembar() {
+        let mut st = ManualState::default();
+        st.mirror_sheets.insert(1);
+        assert!(!st.mirrored(0) && st.mirrored(1));
+        st.mirror_file = true;
+        assert!(st.mirrored(0) && !st.mirrored(1));
+        let back = ManualState::deserialize(&st.serialize());
+        assert!(back.mirror_file && back.mirror_sheets.contains(&1));
     }
 
     #[test]

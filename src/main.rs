@@ -9,6 +9,7 @@ mod tile;
 mod stick;
 mod units;
 mod layout;
+mod manual;
 mod update;
 use layout::{plan, Cfg, Kind};
 
@@ -267,9 +268,16 @@ fn source_trim(p: Page, o: Opts) -> (f32, f32) {
 }
 
 impl Sheet {
-    fn place(&mut self, p: Page, t: [f32; 4], clip: [f32; 4], rot: bool, shift: [f32; 2], flip: bool, o: Opts) {
+    fn place(&mut self, p: Page, t: [f32; 4], clip: [f32; 4], rot: bool, shift: [f32; 2], flip: bool, o: Opts,
+        edit: Option<(u16, bool)>) {
         let b = o.bleed * MM;
-        let [x, y, w, h] = t;
+        let [x, y, mut w, mut h] = t;
+        // putar 90/270: isi dipaskan ke kotak yang sisinya ditukar, jadi mengecil, tidak terpotong
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        if edit.is_some_and(|(deg, _)| deg % 180 == 90) {
+            (w, h) = (h, w);
+        }
+        let (x, y) = (cx - w / 2.0, cy - h / 2.0);
         let (mut pw, mut ph) = (p.w, p.h);
         let (mut tw, mut th) = source_trim(p, o);
         if rot {
@@ -288,7 +296,8 @@ impl Sheet {
         let dx = x + (w - pw * sx) / 2.0;
         let dy = y + (h - ph * sy) / 2.0;
         // hanya isi yang bergeser; tanda potong dan batas potong tetap
-        let (dx, dy) = (dx + shift[0], dy + shift[1]);
+        // untuk mata yang diedit, geseran dipasang setelah diputar supaya arahnya tetap
+        let (dx, dy) = if edit.is_some() { (dx, dy) } else { (dx + shift[0], dy + shift[1]) };
         let matrix = if rot {
             format!("0 {sy} {} 0 {} {dy}", -sx, dx + pw * sx)
         } else {
@@ -300,6 +309,12 @@ impl Sheet {
         // mirror: 8 salinan pantulan di sekeliling halaman, terpotong oleh clip
         // putar 180 derajat di titik tengah kotak potong
         let turn = if flip { format!("-1 0 0 -1 {} {} cm ", 2.0 * x + w, 2.0 * y + h) } else { String::new() };
+        let extra = edit.map_or_else(String::new, |(deg, mirror)| {
+            let mut v = manual::ManualState::pdf_transform(x, y, w, h, deg, mirror);
+            v[4] += shift[0];
+            v[5] += shift[1];
+            format!("{} {} {} {} {} {} cm ", v[0], v[1], v[2], v[3], v[4], v[5])
+        });
         let steps: &[i32] = if o.mirror && b > 0.0 { &[-1, 1, 0] } else { &[0] };
         let flip = |i: i32, lo: f32, hi: f32| match i {
             // pantulan masuk 0,5 pt ke bawah halaman asli supaya tidak ada celah
@@ -312,7 +327,7 @@ impl Sheet {
                 let (fx, tx) = flip(ix, dx, dx + pw * sx);
                 let (fy, ty) = flip(iy, dy, dy + ph * sy);
                 self.ops += &format!(
-                    "q {x0} {y0} {cw} {ch} re W n {turn}{fx} 0 0 {fy} {tx} {ty} cm {matrix} cm /{name} Do Q\n");
+                    "q {x0} {y0} {cw} {ch} re W n {turn}{extra}{fx} 0 0 {fy} {tx} {ty} cm {matrix} cm /{name} Do Q\n");
             }
         }
         self.xobjects.set(name, p.id);
@@ -431,7 +446,7 @@ fn numbered<T: Copy>(list: Vec<T>, cfg: Cfg, src: (f32, f32), o: Opts) -> Vec<T>
 }
 
 fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: f32, o: Opts,
-    sheet_stick: Option<&stick::Stick>) -> Res<()> {
+    sheet_stick: Option<&stick::Stick>, edits: Option<&manual::ManualState>) -> Res<()> {
     let (doc, pages) = load(input)?;
     let chosen = layout::select(pages.len(), o.from, o.to, o.part, o.cover_single);
     let pages: Vec<Page> = chosen.iter().map(|&i| pages[i]).collect();
@@ -449,23 +464,30 @@ fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: 
         margin, offset, up: o.up, gap, duplex: o.duplex,
         front_only: o.part == 2 && o.cover_single, bleed: o.bleed, section: o.section, fold_gap: o.fold_gap };
     let pages = numbered(pages, cfg, (tw / MM, th / MM), o);
-    let p = plan(cfg, pages.len(), (tw / MM, th / MM))
+    let mut p = plan(cfg, pages.len(), (tw / MM, th / MM))
         .map_err(|_| "halaman tidak muat: perbesar kertas atau kurangi margin")?;
     let name: String = std::path::Path::new(input).file_name().unwrap_or_default()
         .to_string_lossy().chars().take(60).collect();
+    if let Some(e) = edits {
+        e.resize(&mut p.sheets);
+    }
     let total = p.sheets.len();
     let (mut seen, mut stamped) = (0, 0);
     let sheets = p.sheets.iter().enumerate().map(|(n, slots)| {
         let mut s = Sheet::default();
-        for slot in slots {
-            if let Some(i) = slot.page {
+        for (k, slot) in slots.iter().enumerate() {
+            let ov = edits.and_then(|e| e.slots.get(&(n, k)));
+            // mata yang diedit memakai halaman pilihan sendiri; nomor di luar file = kosong
+            let page = ov.map_or(slot.page, |v| v.page).filter(|&i| i < pages.len());
+            if let Some(i) = page {
                 let (sx, sy) = if slot.flip {
                     (-slot.creep * o.creep - o.shift_x, -o.shift_y)
                 } else {
                     (slot.creep * o.creep + o.shift_x, o.shift_y)
                 };
                 s.place(pages[i], slot.trim.map(|v| v * MM), slot.clip.map(|v| v * MM), p.rot,
-                    [sx * MM, sy * MM], slot.flip, o);
+                    [sx * MM, sy * MM], slot.flip, o,
+                    ov.map(|v| (v.rot_deg, v.mirror)));
             }
         }
         if o.marks {
@@ -487,6 +509,10 @@ fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: 
         s.extras(slots, p.w, p.h, &format!("{name}   {}/{total}", n + 1), o);
         if let Some(st) = sheet_stick {
             stick::stamp_sheet(&mut s, st, n + 1, (p.w * MM, p.h * MM), &mut seen, &mut stamped);
+        }
+        // cermin satu lembar utuh, termasuk posisi mata dan tanda potong
+        if edits.is_some_and(|e| e.mirrored(n)) {
+            s.ops = format!("q -1 0 0 1 {} 0 cm\n{}\nQ\n", p.w * MM, s.ops);
         }
         s
     }).collect();
@@ -596,18 +622,18 @@ fn main() -> Res<()> {
     if std::env::args().len() == 1 {
         return gui::start();
     }
-    run(Cli::parse().mode, None)
+    run(Cli::parse().mode, None, None)
 }
 
-fn run(mode: Mode, sheet_stick: Option<&stick::Stick>) -> Res<()> {
+fn run(mode: Mode, sheet_stick: Option<&stick::Stick>, edits: Option<&manual::ManualState>) -> Res<()> {
     match mode {
         Mode::SaddleStitch { input, output, gap, o } => {
             let kind = if o.section > 0 { Kind::Perfect } else { Kind::Saddle };
-            impose(&input, &output, kind, 2, 1, gap, o, sheet_stick)
+            impose(&input, &output, kind, 2, 1, gap, o, sheet_stick, edits)
         }
         Mode::Nup { input, output, cols, rows, gap, stack, repeat, o } => {
             let kind = if repeat { Kind::Repeat } else if stack { Kind::Stack } else { Kind::Nup };
-            impose(&input, &output, kind, cols, rows, gap, o, sheet_stick)
+            impose(&input, &output, kind, cols, rows, gap, o, sheet_stick, edits)
         }
     }
 }
@@ -679,5 +705,41 @@ mod tests {
         simplex.duplex = false;
         let single = numbered(vec![7usize], simplex, (90.0, 55.0), o);
         assert_eq!(single.len(), sheets);
+    }
+
+    #[test]
+    fn manual_putar_tambah_lembar_dan_cermin() {
+        let file = |name: &str| {
+            std::env::temp_dir().join(format!("qi-manual-{name}-{}.pdf", std::process::id()))
+                .to_string_lossy().into_owned()
+        };
+        let (input, output) = (file("asal"), file("hasil"));
+        let mut doc = Document::with_version("1.5");
+        let pages = doc.new_object_id();
+        let content = doc.add_object(Stream::new(Dictionary::new(), b"0 0 10 10 re f".to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => content,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 200.into()],
+        });
+        doc.objects.insert(pages, Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+        }));
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        doc.save(&input).unwrap();
+
+        let mut edits = manual::ManualState { sheets: 2, mirror_file: true, ..Default::default() };
+        edits.set(1, 0, manual::SlotOverride { page: Some(0), rot_deg: 90, mirror: false });
+        let mode = Cli::parse_from(["imposisi", "nup", input.as_str(), output.as_str()]).mode;
+        run(mode, None, Some(&edits)).unwrap();
+
+        let result = Document::load(&output).unwrap();
+        let sheets: Vec<_> = result.get_pages().into_values().collect();
+        assert_eq!(sheets.len(), 2);
+        let text = String::from_utf8_lossy(&result.get_page_content(sheets[1]).unwrap()).into_owned();
+        assert!(text.starts_with("q -1 0 0 1 "));
+        assert!(text.contains("0 -1 1 0 ")); // putar 90 searah jarum jam
+        assert_eq!(text.matches(" Do Q").count(), 1);
+        let _ = (std::fs::remove_file(input), std::fs::remove_file(output));
     }
 }

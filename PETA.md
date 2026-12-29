@@ -7,7 +7,7 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - layout.rs: susunan, urutan halaman, tanda potong
 - stick.rs: nomor & teks / tile.rs: poster / images.rs: JPG, PNG
 - units.rs: mm/cm/inch / update.rs: update otomatis
-- manual.rs: mode Manual, BELUM disambung (tidak ada `mod manual`)
+- manual.rs: mode Manual. Mesin (isi mata, putar, cermin) sudah disambung ke main.rs; menu klik di GUI BELUM
 
 ## src/gui/
 - mod.rs: struct App, semua method App, tampilan utama (update), start
@@ -25,5 +25,6 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - AI tidak bisa compile: pengguna yang menjalankan `cargo test`.
 
 ## Status
-- Versi 0.4.2. Tahap 1 pemecahan gui.rs selesai ditulis, belum di-compile.
+- Versi 0.4.2. Tahap 1 pemecahan gui.rs lolos dan di-commit.
+- Mode Manual: tahap mesin selesai ditulis, belum di-compile. Berikutnya: gui/manual.rs (klik mata di preview).
 - Berikutnya: tahap 2 (pecah mod.rs: menu, tools, preview, header, sidebar, footer), lalu rapikan tampilan.

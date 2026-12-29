@@ -20,6 +20,7 @@ pub struct Cfg {
     pub fold_gap: f32,  // ruang potong antar pasangan halaman di katern lipat
 }
 
+#[derive(Clone)]
 pub struct Slot {
     pub page: Option<usize>, // mulai 0, None = kosong
     pub trim: [f32; 4],      // x, y, w, h

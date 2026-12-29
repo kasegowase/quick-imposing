@@ -1112,7 +1112,7 @@ impl App {
             let _t = Timer("proses imposisi", std::time::Instant::now());
             let result = std::fs::create_dir_all(temp_dir())
                 .map_err(|e| e.to_string())
-                .and_then(|_| run(mode, sheet_stick.as_ref()).map_err(|e| e.to_string()))
+                .and_then(|_| run(mode, sheet_stick.as_ref(), None).map_err(|e| e.to_string()))
                 .map(|()| pdf_path.clone());
             if result.is_err() {
                 let _ = std::fs::remove_file(&pdf_path);
