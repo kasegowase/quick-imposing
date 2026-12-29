@@ -2,7 +2,7 @@ use crate::layout::{self, plan, Cfg, Kind};
 use crate::{run, Mode, Opts, Res, MM};
 use crate::stick::{self, Stick};
 use crate::units::{self, Unit};
-use eframe::egui::{self, pos2, vec2, Color32, FontId, Rect, Stroke};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Stroke};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -169,32 +169,185 @@ const THEMES: [(&str, u32, u32, u32, u32, u32); 5] = [
     ("Retro", 0x282828, 0x3c3836, 0xebdbb2, 0xbdae93, 0xfabd2f),
 ];
 
+fn mix(a: Color32, b: Color32, part: f32) -> Color32 {
+    let c = |x: u8, y: u8| (x as f32 * (1.0 - part) + y as f32 * part).round() as u8;
+    Color32::from_rgb(c(a.r(), b.r()), c(a.g(), b.g()), c(a.b(), b.b()))
+}
+
+fn shadow(y: f32, blur: f32, alpha: u8) -> egui::epaint::Shadow {
+    egui::epaint::Shadow { offset: vec2(0.0, y), blur, spread: 0.0, color: Color32::from_black_alpha(alpha) }
+}
+
+/// Bingkai kotak mengambang, seperti `.card` di konsep
+fn card_frame(style: &egui::Style) -> egui::Frame {
+    let v = &style.visuals;
+    egui::Frame {
+        fill: v.faint_bg_color,
+        stroke: v.widgets.noninteractive.bg_stroke,
+        rounding: egui::Rounding::same(16.0),
+        inner_margin: egui::Margin::symmetric(10.0, 6.0),
+        outer_margin: egui::Margin::same(6.0),
+        shadow: shadow(8.0, 26.0, 55),
+    }
+}
+
+/// Gradasi melingkar di belakang semua kotak
+fn background(ctx: &egui::Context, index: usize) {
+    let (_, bg, _, _, _, accent) = THEMES[index];
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let screen = ctx.screen_rect();
+    painter.rect_filled(screen, 0.0, rgb(bg));
+    let center = pos2(screen.left() + screen.width() * 0.55, screen.top() + screen.height() * 0.45);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, mix(rgb(bg), rgb(accent), 0.18));
+    const STEPS: u32 = 64;
+    for i in 0..=STEPS {
+        let a = i as f32 / STEPS as f32 * std::f32::consts::TAU;
+        mesh.colored_vertex(center + vec2(a.cos() * screen.width() * 0.55, a.sin() * screen.height() * 0.7), rgb(bg));
+    }
+    for i in 1..=STEPS {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Pilihan bersegmen: semua tombol sama lebar, yang aktif berwarna aksen
+fn seg<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, items: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    let width = ui.available_width() - 8.0;
+    let n = items.len() as f32;
+    egui::Frame::none().fill(ui.visuals().extreme_bg_color).rounding(11.0).inner_margin(3.0).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().button_padding.x = 4.0;
+            let each = (width - 6.0 - 3.0 * (n - 1.0)) / n;
+            for &(item, label) in items {
+                let on = *value == item;
+                let color = if on { ui.visuals().selection.stroke.color } else { ui.visuals().widgets.inactive.fg_stroke.color };
+                let fill = if on { ui.visuals().selection.bg_fill } else { Color32::TRANSPARENT };
+                let button = egui::Button::new(egui::RichText::new(label).color(color)).fill(fill).stroke(Stroke::NONE);
+                if ui.add_sized([each, 22.0], button).clicked() && !on {
+                    *value = item;
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
+
 fn apply_theme(ctx: &egui::Context, index: usize) {
     let (_, bg, panel, text, muted, accent) = THEMES[index];
     let light = index == 0;
     ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
     let mut v = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
-    v.panel_fill = rgb(bg);
-    v.window_fill = rgb(panel);
-    v.extreme_bg_color = rgb(panel);
+    let field = mix(rgb(panel), rgb(text), 0.08);
+    let line = Stroke::new(1.0_f32, mix(rgb(panel), rgb(text), 0.12));
+    v.panel_fill = Color32::TRANSPARENT;
+    v.faint_bg_color = rgb(panel).gamma_multiply(0.9);
+    v.window_fill = field;
+    v.window_stroke = Stroke::new(1.0_f32, rgb(accent));
+    v.window_rounding = egui::Rounding::same(14.0);
+    v.menu_rounding = egui::Rounding::same(12.0);
+    v.popup_shadow = shadow(18.0, 44.0, 150);
+    v.window_shadow = shadow(18.0, 44.0, 130);
+    v.extreme_bg_color = rgb(bg);
     v.selection.bg_fill = rgb(accent);
     v.selection.stroke = Stroke::new(1.0_f32, rgb(if light { 0xffffff } else { bg }));
-    let line = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(136, 136, 136, 70));
     let w = &mut v.widgets;
     for (state, color) in [(&mut w.noninteractive, muted), (&mut w.inactive, text),
         (&mut w.hovered, text), (&mut w.active, text), (&mut w.open, text)] {
-        state.bg_fill = rgb(panel);
-        state.weak_bg_fill = rgb(panel);
+        state.bg_fill = field;
+        state.weak_bg_fill = field;
         state.bg_stroke = line;
         state.fg_stroke.color = rgb(color);
-        state.rounding = egui::Rounding::same(6.0);
+        state.rounding = egui::Rounding::same(9.0);
     }
     w.hovered.bg_stroke = Stroke::new(1.0_f32, rgb(accent));
+    w.open.bg_stroke = w.hovered.bg_stroke;
     ctx.set_visuals(v);
+    ctx.tessellation_options_mut(|t| t.feathering_size_in_pixels = 1.4);
     ctx.style_mut(|s| {
-        s.spacing.button_padding = vec2(11.0, 5.0);
-        s.spacing.item_spacing = vec2(7.0, 8.0);
-        s.spacing.interact_size.y = 28.0;
+        s.spacing.button_padding = vec2(9.0, 3.0);
+        s.spacing.item_spacing = vec2(6.0, 5.0);
+        s.spacing.interact_size.y = 24.0;
+    });
+}
+
+/// Baris menu selebar popup. `open`: Some kalau bisa dibuka ke bawah.
+fn menu_row(ui: &mut egui::Ui, icon: &str, title: &str, open: Option<bool>) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::click());
+    let v = ui.visuals();
+    let line = if response.hovered() || open == Some(true) {
+        Stroke::new(1.0_f32, v.selection.bg_fill)
+    } else {
+        v.widgets.noninteractive.bg_stroke
+    };
+    let (accent, text) = (v.selection.bg_fill, v.widgets.inactive.fg_stroke.color);
+    let painter = ui.painter();
+    painter.rect(rect, 9.0, v.extreme_bg_color, line);
+    let spot = pos2(rect.left() + 18.0, rect.center().y);
+    if icon.is_empty() {
+        for (x, y) in [(-4.0, -4.0), (1.0, -4.0), (-4.0, 1.0), (1.0, 1.0)] {
+            painter.rect_filled(Rect::from_min_size(spot + vec2(x, y), vec2(3.5, 3.5)), 0.5, accent);
+        }
+    } else {
+        painter.text(spot, Align2::CENTER_CENTER, icon, FontId::proportional(13.0), accent);
+    }
+    painter.text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, title, FontId::proportional(13.0), text);
+    if let Some(open) = open {
+        let c = pos2(rect.right() - 14.0, rect.center().y);
+        let points = if open {
+            vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
+        } else {
+            vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
+        };
+        painter.add(egui::Shape::convex_polygon(points, accent, Stroke::NONE));
+    }
+    response.clicked()
+}
+
+/// Kartu bernomor di panel kiri
+fn card(ui: &mut egui::Ui, number: usize, title: &str, id: &str, open: bool, body: impl FnOnce(&mut egui::Ui)) {
+    let mut frame = card_frame(ui.style());
+    frame.outer_margin = egui::Margin::symmetric(0.0, 3.0);
+    frame.inner_margin = egui::Margin::symmetric(14.0, 6.0);
+    frame.rounding = egui::Rounding::same(12.0);
+    frame.shadow = shadow(3.0, 10.0, 45);
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id(id), open);
+        let (rect, click) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), egui::Sense::click());
+        if click.clicked() {
+            state.toggle(ui);
+        }
+        let v = ui.visuals();
+        let (badge, ink) = if state.is_open() {
+            (v.selection.bg_fill, v.selection.stroke.color)
+        } else {
+            (v.window_fill, v.selection.bg_fill)
+        };
+        let text = v.widgets.inactive.fg_stroke.color;
+        let muted = v.widgets.noninteractive.fg_stroke.color;
+        let center = pos2(rect.left() + 11.0, rect.center().y);
+        ui.painter().circle_filled(center, 11.0, badge);
+        ui.painter().text(center, Align2::CENTER_CENTER, number.to_string(), FontId::proportional(11.0), ink);
+        ui.painter().text(pos2(rect.left() + 31.0, rect.center().y), Align2::LEFT_CENTER, title, FontId::proportional(14.0), text);
+        let c = pos2(rect.right() - 10.0, rect.center().y);
+        let points = if state.is_open() {
+            vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
+        } else {
+            vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
+        };
+        ui.painter().add(egui::Shape::convex_polygon(points, muted, Stroke::NONE));
+        state.show_body_unindented(ui, |ui| {
+            for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                ui.style_mut().text_styles.insert(style, FontId::proportional(12.0));
+            }
+            ui.add_space(4.0);
+            body(ui);
+            ui.add_space(4.0);
+        });
     });
 }
 
@@ -274,6 +427,10 @@ const LOGO_TOP: [f32; 5] = [0.0, 276.217, 532.907, 800.913, 1081.898];
 fn logos() -> [std::sync::Arc<[u8]>; 5] {
     let svg = include_str!("../assets/logo.svg");
     LOGO_TOP.map(|top| svg.replacen("VIEWBOX", &format!("42 {} 942 170", top + 15.0), 1).into_bytes().into())
+}
+
+fn thumb_file() -> PathBuf {
+    config().with_file_name("quick-imposing-thumb")
 }
 
 fn unit_file() -> PathBuf {
@@ -357,6 +514,16 @@ struct App {
     stamp_page: usize,
     stamp: Option<(PathBuf, Stick, usize, egui::TextureHandle)>,
     numbered_from: Option<PathBuf>, // file asli sebelum diberi nomor
+    tabs_width: f32,
+    thumb_width: f32,
+    thumbs: HashMap<usize, Option<egui::TextureHandle>>,
+    thumb_busy: bool,
+    thumb_tx: Sender<(u32, usize, Result<egui::ColorImage, String>)>,
+    thumb_rx: Receiver<(u32, usize, Result<egui::ColorImage, String>)>,
+    menu: bool,
+    preset_open: bool,
+    settings_open: bool,
+    menu_anchor: Rect,
     link: bool, // margin keempat sisi disamakan
     focus: Option<egui::Id>,
     both: bool, // tampilkan depan dan belakang sekaligus
@@ -391,6 +558,7 @@ impl App {
         let saved = std::fs::read_to_string(config()).unwrap_or_default();
         units::set(std::fs::read_to_string(unit_file()).ok().and_then(|u| u.trim().parse().ok()).unwrap_or(0));
         let (tx, rx) = channel();
+        let (thumb_tx, thumb_rx) = channel();
         Self {
             version: 0, cache: HashMap::new(), pending: None, tx, rx,
             input: None, src: (148.0, 210.0), pages: 16, kind: Kind::Nup,
@@ -406,7 +574,9 @@ impl App {
             status: String::new(), dirty: false, ready: false, sheet: 0, both: true, logos: logos(), file_pages: 0, spine: 3.0, qty: 100, waste: 5.0, preset_name: String::new(), presets: list_presets(),
             confirm_delete: None, tools: false, sizes: [load_sizes("kertas"), load_sizes("jadi")], size_names: Default::default(), updater: crate::update::Updater::new(update_off()), tile_open: false, tile: (0.0, 10.0, 5.0), stick: Stick::default(), number_open: false, number_tab: 0, sheet_on: false,
             sheet_stick: Stick { anchor: 3, x: 3.0, y: 3.0, size: 8.0, digits: 2, ..Stick::default() },
-            stamp_page: 1, stamp: None, numbered_from: None, link: true, focus: None, margins: [0.0; 4],
+            stamp_page: 1, stamp: None, numbered_from: None, tabs_width: 560.0,
+            thumb_width: std::fs::read_to_string(thumb_file()).ok().and_then(|w| w.trim().parse().ok()).unwrap_or(150.0),
+            thumbs: HashMap::new(), thumb_busy: false, thumb_tx, thumb_rx, menu: false, preset_open: false, settings_open: false, menu_anchor: Rect::NOTHING, link: true, focus: None, margins: [0.0; 4],
         }
     }
 
@@ -595,17 +765,17 @@ impl App {
         let before = (self.en, self.theme);
         let mut zoom = ctx.zoom_factor();
         let old_zoom = zoom;
-                        ui.label(self.t("Tema", "Theme"));
+                        ui.label(egui::RichText::new(self.t("Tema", "Theme")).size(17.0).strong());
                         for (i, t) in THEMES.iter().enumerate() {
                             let name = tr(t.0, self.en);
                             ui.radio_value(&mut self.theme, i, name);
                         }
                         ui.separator();
-                        ui.label(self.t("Bahasa", "Language"));
+                        ui.label(egui::RichText::new(self.t("Bahasa", "Language")).size(17.0).strong());
                         ui.radio_value(&mut self.en, false, "Indonesia");
                         ui.radio_value(&mut self.en, true, "English");
                         ui.separator();
-                        ui.label(self.t("Ukuran teks", "Text size"));
+                        ui.label(egui::RichText::new(self.t("Ukuran teks", "Text size")).size(17.0).strong());
                         ui.horizontal(|ui| {
                             for z in [1.0_f32, 1.3, 1.5, 1.75] {
                                 ui.selectable_value(&mut zoom, z, format!("{:.0}%", z * 100.0));
@@ -625,7 +795,6 @@ impl App {
                 }
             }
         });
-        self.updater.settings(ui, self.en, update_off());
         if before != (self.en, self.theme) {
             self.save_config();
         }
@@ -815,6 +984,159 @@ impl App {
         ui.label(&self.status);
     }
 
+    /// Kembali ke keadaan tanpa file
+    fn close_file(&mut self) {
+        self.input = None;
+        self.numbered_from = None;
+        self.stamp = None;
+        self.preview_reset();
+        self.pages = 16;
+        self.file_pages = 0;
+        self.src = (148.0, 210.0);
+        (self.o.from, self.o.to) = (1, 0);
+        self.sheet = 0;
+        self.dirty = false;
+        self.status.clear();
+    }
+
+    fn preview_reset(&mut self) {
+        self.ready = false;
+        self.version += 1;
+        self.cache.clear();
+        self.thumbs.clear();
+    }
+
+    /// Thumbnail di kanan: hanya yang terlihat yang dirender, di background
+    fn filmstrip(&mut self, ctx: &egui::Context, p: &layout::Plan, total: usize) {
+        while let Ok((version, index, result)) = self.thumb_rx.try_recv() {
+            self.thumb_busy = false;
+            if version != self.version {
+                continue;
+            }
+            if self.thumbs.len() > 200 {
+                self.thumbs.clear();
+            }
+            let texture = result.ok().map(|img| ctx.load_texture("thumb", img, Default::default()));
+            self.thumbs.insert(index, texture);
+        }
+        let unit = if self.two_sided() { 2 } else { 1 };
+        let count = total.div_ceil(unit);
+        let panel = egui::SidePanel::right("film")
+            .show_separator_line(false)
+            .frame(card_frame(&ctx.style()))
+            .resizable(true)
+            .default_width(self.thumb_width)
+            .width_range(96.0..=360.0)
+            .show(ctx, |ui| {
+                let width = ui.available_width() - 28.0;
+                let height = width * p.h / p.w;
+                let row = height + 26.0;
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row, count, |ui, rows| {
+                    for n in rows {
+                        let index = (n * unit).min(total - 1);
+                        let (area, click) = ui.allocate_exact_size(vec2(ui.available_width(), row), egui::Sense::click());
+                        let image = Rect::from_min_size(pos2(area.center().x - width / 2.0, area.top() + 3.0), vec2(width, height));
+                        let visuals = ui.visuals();
+                        let border = if self.sheet / unit == n {
+                            Stroke::new(2.0_f32, visuals.selection.bg_fill)
+                        } else {
+                            Stroke::new(2.0_f32, visuals.widgets.noninteractive.bg_stroke.color)
+                        };
+                        let tile = Rect::from_min_max(image.min - vec2(6.0, 3.0), pos2(image.right() + 6.0, area.bottom() - 2.0));
+                        ui.painter().rect(tile, 9.0, visuals.window_fill, border);
+                        if self.input.is_none() {
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(image));
+                            self.schematic(&mut child, p, (width / p.w).min(height / p.h), index);
+                        } else if let Some(Some(texture)) = self.thumbs.get(&index) {
+                            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                            ui.painter().image(texture.id(), image, uv, Color32::WHITE);
+                        } else {
+                            ui.painter().rect_filled(image, 4.0, ui.visuals().window_fill);
+                            if self.ready && !self.thumb_busy && !self.thumbs.contains_key(&index) {
+                                self.thumb_busy = true;
+                                let (tx, ctx, version) = (self.thumb_tx.clone(), ui.ctx().clone(), self.version);
+                                std::thread::spawn(move || {
+                                    let pdf = temp_dir().join("preview.pdf");
+                                    let result = render_file(pdf, index + 1, 360).map_err(|e| e.to_string());
+                                    let _ = tx.send((version, index, result));
+                                    ctx.request_repaint();
+                                });
+                            }
+                        }
+                        ui.painter().text(pos2(image.center().x, image.bottom() + 10.0), Align2::CENTER_CENTER,
+                            (n + 1).to_string(), FontId::proportional(12.0), ui.visuals().text_color());
+                        if click.clicked() {
+                            self.sheet = index;
+                        }
+                    }
+                });
+            });
+        // lebar disimpan setelah selesai ditarik
+        let width = panel.response.rect.width();
+        if (width - self.thumb_width).abs() > 1.0 && !ctx.input(|i| i.pointer.any_down()) {
+            self.thumb_width = width;
+            let _ = std::fs::write(thumb_file(), width.to_string());
+        }
+    }
+
+    /// Menu Tools; true kalau setting berubah
+    fn tools_popup(&mut self, ctx: &egui::Context) {
+        if !self.menu {
+            return;
+        }
+        let anchor = self.menu_anchor;
+        let width = 260.0;
+        let frame = egui::Frame::popup(&ctx.style()).inner_margin(8.0).rounding(14.0);
+        let area = egui::Area::new(egui::Id::new("tools_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(anchor.right() - width - 16.0, anchor.bottom() + 10.0))
+            .show(ctx, |ui| {
+                frame.show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    if menu_row(ui, "", self.t("Hitungan bahan...", "Paper estimate..."), None) {
+                        self.tools = true;
+                        self.menu = false;
+                    }
+                    if menu_row(ui, "#", self.t("Nomor & teks...", "Text & numbers..."), None) {
+                        self.number_open = true;
+                        self.menu = false;
+                    }
+                    if menu_row(ui, "", "Tile poster...", None) {
+                        self.tile_open = true;
+                        self.menu = false;
+                    }
+                    if menu_row(ui, "★", "Preset", None) {
+                        self.preset_open = true;
+                        self.menu = false;
+                    }
+                    if menu_row(ui, "⚙", self.t("Pengaturan", "Settings"), None) {
+                        self.settings_open = true;
+                        self.menu = false;
+                    }
+                    self.updater.settings(ui, self.en, update_off());
+                });
+            });
+        // ujung runcing yang menunjuk ke tombol Tools
+        let rect = area.response.rect;
+        let visuals = ctx.style().visuals.clone();
+        let painter = ctx.layer_painter(area.response.layer_id);
+        let tip = pos2(anchor.center().x, rect.top() - 8.0);
+        let (left, right) = (pos2(tip.x - 9.0, rect.top() + 1.5), pos2(tip.x + 9.0, rect.top() + 1.5));
+        painter.add(egui::Shape::convex_polygon(vec![tip, right, left], visuals.window_fill, Stroke::NONE));
+        painter.line_segment([left, tip], visuals.window_stroke);
+        painter.line_segment([tip, right], visuals.window_stroke);
+        // klik di luar atau Esc menutup menu
+        let outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !anchor.contains(p))
+        });
+        if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.menu = false;
+        }
+    }
+
     fn pair(&self) -> bool {
         self.both
     }
@@ -826,6 +1148,8 @@ impl App {
 
     /// Satu sisi lembar: preview asli kalau ada PDF, skema kalau belum
     fn side(&self, ui: &mut egui::Ui, p: &layout::Plan, index: usize, k: f32) {
+        let sheet = Rect::from_min_size(ui.cursor().min, vec2(p.w, p.h) * k);
+        ui.painter().add(shadow(14.0, 34.0, 100).as_shape(sheet, egui::Rounding::ZERO));
         if self.input.is_none() {
             self.schematic(ui, p, k, index);
             return;
@@ -896,6 +1220,7 @@ impl App {
         self.ready = false;
         self.version += 1;
         self.cache.clear();
+        self.thumbs.clear();
         self.status.clear();
         let Some(input) = self.input.clone() else { return };
         let input = input.to_string_lossy().into_owned();
@@ -1076,6 +1401,7 @@ fn render_file(path: PathBuf, page: usize, px: u32) -> Res<egui::ColorImage> {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         apply_theme(ctx, self.theme);
+        background(ctx, self.theme);
         self.updater.banner(ctx, self.en);
         let (_, bg, _, text, _, accent) = THEMES[self.theme];
         let on = rgb(if self.theme == 0 { 0xffffff } else { bg });
@@ -1096,96 +1422,110 @@ impl eframe::App for App {
         }
         let mut changed = false;
 
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let uri = format!("bytes://logo{}.svg", self.theme);
-                ctx.include_bytes(uri.clone(), self.logos[self.theme].clone());
-                let size = vec2(222.0, 40.0);
-                let px = size * ctx.pixels_per_point() * 2.0;
-                let hint = egui::load::SizeHint::Size(px.x.round() as u32, px.y.round() as u32);
-                if let Ok(egui::load::TexturePoll::Ready { texture }) =
-                    ctx.try_load_texture(&uri, egui::TextureOptions::LINEAR, hint)
-                {
-                    ui.add(egui::Image::new(texture).fit_to_exact_size(size));
+        let mut head = card_frame(&ctx.style());
+        head.inner_margin = egui::Margin::symmetric(10.0, 6.0);
+        egui::TopBottomPanel::top("header").show_separator_line(false).frame(head).show(ctx, |ui| {
+            if ctx.zoom_factor() != self.zoom {
+                self.zoom = ctx.zoom_factor();
+                self.save_config();
+            }
+            // tiap bagian ditaruh di kotak sendiri supaya tepat di tengah baris
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), egui::Sense::hover());
+            let middle = row.center().y;
+
+            let uri = format!("bytes://logo{}.svg", self.theme);
+            ctx.include_bytes(uri.clone(), self.logos[self.theme].clone());
+            let size = vec2(156.0, 28.0);
+            let px = size * ctx.pixels_per_point() * 2.0;
+            let hint = egui::load::SizeHint::Size(px.x.round() as u32, px.y.round() as u32);
+            if let Ok(egui::load::TexturePoll::Ready { texture }) =
+                ctx.try_load_texture(&uri, egui::TextureOptions::LINEAR, hint)
+            {
+                let logo = Rect::from_min_size(pos2(row.left(), middle - size.y / 2.0), size);
+                ui.put(logo, egui::Image::new(texture).fit_to_exact_size(size));
+            }
+
+            // wadah tab: digambar dulu, tombolnya 28 di dalam wadah 36
+            let pill = Rect::from_center_size(pos2(ctx.screen_rect().center().x, middle), vec2(self.tabs_width, 36.0));
+            ui.painter().rect_filled(pill, 13.0, rgb(bg));
+            let inner = Rect::from_min_size(pill.min + vec2(4.0, 4.0), vec2(pill.width() + 200.0, 28.0));
+            let mut tabs = ui.new_child(egui::UiBuilder::new().max_rect(inner)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)));
+            tabs.spacing_mut().interact_size.y = 28.0;
+            let mut end = inner.left();
+            for (kind, name) in [(Kind::Nup, "N-Up"), (Kind::Repeat, "Step & Repeat"), (Kind::Saddle, "Saddle Stitch"),
+                (Kind::Perfect, "Perfect Bound"), (Kind::Stack, "Cut & Stack")] {
+                let selected = self.kind == kind;
+                let label = egui::RichText::new(name).color(if selected { on } else { rgb(text) });
+                let fill = if selected { rgb(accent) } else { Color32::TRANSPARENT };
+                let tab = tabs.add(egui::Button::new(label).fill(fill).stroke(Stroke::NONE));
+                end = tab.rect.right();
+                if tab.clicked() && !selected {
+                    self.kind = kind;
+                    self.sheet = 0;
+                    changed = true;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ctx.zoom_factor() != self.zoom {
-                        self.zoom = ctx.zoom_factor();
-                        self.save_config();
-                    }
-                    if ui.button(self.t("Tambah file", "Add file")).clicked() {
-                        if let Some(f) = rfd::FileDialog::new().add_filter("PDF / JPG / PNG", &["pdf", "jpg", "jpeg", "png"]).pick_file() {
-                            self.load_file(f);
-                        }
-                    }
-                    if let Some(path) = self.input.clone() {
-                        if ui.button(self.t("Muat ulang", "Reload")).clicked() {
-                            self.load_file(path);
-                        }
-                    }
-                    if let Some(f) = &self.input {
-                        let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                        ui.add(egui::Label::new(name).truncate());
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            ui.separator();
-            ui.horizontal(|ui| {
-                for (kind, name) in [(Kind::Nup, "N-Up"), (Kind::Repeat, "Step & Repeat"), (Kind::Saddle, "Saddle Stitch"),
-                    (Kind::Perfect, "Perfect Bound"), (Kind::Stack, "Cut & Stack")] {
-                    let selected = self.kind == kind;
-                    let label = egui::RichText::new(name).color(if selected { on } else { rgb(text) });
-                    let fill = if selected { rgb(accent) } else { Color32::TRANSPARENT };
-                    if ui.add(egui::Button::new(label).fill(fill).stroke(Stroke::NONE)).clicked() && !selected {
-                        self.kind = kind;
-                        self.sheet = 0;
-                        changed = true;
-                    }
+            }
+            let width = end - pill.left() + 4.0;
+            if (width - self.tabs_width).abs() > 0.5 {
+                self.tabs_width = width;
+                ctx.request_repaint();
+            }
+
+            let right = Rect::from_min_max(pos2(pill.right() + 8.0, middle - 14.0), pos2(row.right(), middle + 14.0));
+            let mut side = ui.new_child(egui::UiBuilder::new().max_rect(right)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)));
+            side.spacing_mut().interact_size.y = 28.0;
+            let ui = &mut side;
+            let tools = ui.button("☰  Tools");
+            if tools.clicked() {
+                self.menu = !self.menu;
+            }
+            self.menu_anchor = tools.rect;
+            let add = egui::Button::new(egui::RichText::new(self.t("Tambah file", "Add file")).color(on).strong())
+                .fill(rgb(accent));
+            if ui.add(add).clicked() {
+                if let Some(f) = rfd::FileDialog::new().add_filter("PDF / JPG / PNG", &["pdf", "jpg", "jpeg", "png"]).pick_file() {
+                    self.load_file(f);
                 }
-                ui.menu_button("Tools", |ui| {
-                    if ui.button(self.t("Hitungan bahan...", "Paper estimate...")).clicked() {
-                        self.tools = true;
-                        ui.close_menu();
-                    }
-                    if ui.button(self.t("Nomor & teks...", "Text & numbers...")).clicked() {
-                        self.number_open = true;
-                        ui.close_menu();
-                    }
-                    if ui.button("Tile poster...").clicked() {
-                        self.tile_open = true;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    ui.menu_button("Preset", |ui| changed |= self.preset_menu(ui));
-                    ui.menu_button(self.t("Pengaturan", "Settings"), |ui| self.settings_menu(ui, ctx));
-                });
-            });
-            ui.add_space(4.0);
+            }
+            if let Some(path) = self.input.clone() {
+                if ui.button(self.t("Tutup file", "Close file")).clicked() {
+                    self.close_file();
+                }
+                if ui.button(self.t("Muat ulang", "Reload")).clicked() {
+                    self.load_file(path.clone());
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                ui.add(egui::Label::new(name).truncate());
+            }
         });
 
-        egui::SidePanel::left("opsi").exact_width(280.0).resizable(false).show(ctx, |ui| {
-            egui::TopBottomPanel::bottom("export").show_inside(ui, |ui| {
-                ui.add_space(10.0);
-                let export = egui::Button::new(egui::RichText::new("Export PDF").strong().color(on))
-                    .fill(rgb(accent))
-                    .min_size(vec2(ui.available_width() - 8.0, 38.0));
-                if ui.add_enabled(self.ready && !self.dirty, export).clicked() {
+        self.tools_popup(ctx);
+
+        egui::SidePanel::left("opsi").show_separator_line(false)
+            .frame(egui::Frame::none().inner_margin(egui::Margin { left: 6.0, right: 6.0, top: 4.0, bottom: 6.0 })).exact_width(280.0).resizable(false).show(ctx, |ui| {
+            let mut foot = card_frame(ui.style());
+            foot.outer_margin = egui::Margin { left: 0.0, right: 0.0, top: 8.0, bottom: 2.0 };
+            foot.inner_margin = egui::Margin::same(8.0);
+            egui::TopBottomPanel::bottom("export").show_separator_line(false).frame(foot).show_inside(ui, |ui| {
+                let export = egui::Button::new(egui::RichText::new("Export PDF").strong().color(on)).fill(rgb(accent));
+                let size = vec2(ui.available_width(), 32.0);
+                let ready = self.ready && !self.dirty;
+                if ui.add_enabled_ui(ready, |ui| ui.add_sized(size, export)).inner.clicked() {
                     self.export();
                 }
-                ui.vertical_centered(|ui| {
-                    if self.input.is_none() {
-                        ui.label(self.t("Buka PDF dulu", "Open a PDF first"));
-                    }
-                    ui.label(&self.status);
-                });
+                let hint = if self.input.is_none() {
+                    self.t("Buka PDF dulu", "Open a PDF first").to_string()
+                } else {
+                    self.status.clone()
+                };
+                if !hint.is_empty() {
+                    ui.vertical_centered(|ui| ui.small(hint));
+                }
             });
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let saddle = self.folded();
-                let group = |title: &str, id: &str, open: bool| {
-                    egui::CollapsingHeader::new(egui::RichText::new(title).strong()).id_salt(id).default_open(open)
-                };
                 // baris "label + angka mm"
                 let mm = |ui: &mut egui::Ui, label: &str, v: &mut f32, min: f32, max: f32| {
                     ui.label(label);
@@ -1195,7 +1535,7 @@ impl eframe::App for App {
                     changed
                 };
                 ui.add_space(4.0);
-                group(self.t("Kertas & ukuran", "Paper & size"), "kertas", true).show(ui, |ui| {
+                card(ui, 1, self.t("Kertas & ukuran", "Paper & size"), "kertas", true, |ui| {
                     let title = self.t("Kertas cetak", "Print sheet");
                     changed |= size_picker(ui, title, PAPERS, &mut self.o.width, &mut self.o.height, &mut self.custom_paper, (320.0, 450.0), self.en, "kertas", &mut self.sizes[0], &mut self.size_names[0]);
                     let title = self.t("Ukuran jadi", "Finished size");
@@ -1214,39 +1554,24 @@ impl eframe::App for App {
                         });
                     }
                 });
-                group(self.t("Susunan", "Layout"), "susunan", true).show(ui, |ui| {
+                card(ui, 2, self.t("Susunan", "Layout"), "susunan", true, |ui| {
                     if saddle {
                         ui.label(self.t("Halaman per sisi", "Pages per side"));
-                        ui.horizontal(|ui| {
-                            for (n, label) in [(0, "Auto"), (2, "2-Up"), (4, "4-Up"), (8, "8-Up")] {
-                                changed |= ui.selectable_value(&mut self.o.up, n, label).changed();
-                            }
-                        });
+                        changed |= seg(ui, &mut self.o.up, &[(0, "Auto"), (2, "2-Up"), (4, "4-Up"), (8, "8-Up")]);
                         if self.kind == Kind::Perfect {
                             ui.label(self.t("Halaman per katern (2-Up)", "Pages per section (2-Up)"));
-                            ui.horizontal(|ui| {
-                                for n in [8, 16, 32] {
-                                    changed |= ui.selectable_value(&mut self.section, n, n.to_string()).changed();
-                                }
-                            });
+                            changed |= seg(ui, &mut self.section, &[(8, "8"), (16, "16"), (32, "32")]);
                         }
                         ui.separator();
                         let (all, body, cover) = (self.t("Semua", "All"), self.t("Isi", "Body"), "Cover");
                         ui.label(self.t("Pisahkan cover", "Separate cover"));
-                        ui.horizontal(|ui| {
-                            for (i, label) in [all, body, cover].into_iter().enumerate() {
-                                if ui.selectable_value(&mut self.o.part, i, label).changed() {
-                                    self.sheet = 0;
-                                    changed = true;
-                                }
-                            }
-                        });
+                        if seg(ui, &mut self.o.part, &[(0, all), (1, body), (2, cover)]) {
+                            self.sheet = 0;
+                            changed = true;
+                        }
                         if self.o.part != 0 {
                             let (two, one) = (self.t("Bolak-balik (2+2)", "Two-sided (2+2)"), self.t("Satu muka (1+1)", "One-sided (1+1)"));
-                            ui.horizontal(|ui| {
-                                changed |= ui.selectable_value(&mut self.o.cover_single, false, two).changed();
-                                changed |= ui.selectable_value(&mut self.o.cover_single, true, one).changed();
-                            });
+                            changed |= seg(ui, &mut self.o.cover_single, &[(false, two), (true, one)]);
                         }
                         if self.o.part == 2 && self.kind == Kind::Perfect {
                             ui.horizontal(|ui| {
@@ -1259,10 +1584,7 @@ impl eframe::App for App {
                         return;
                     }
                     let (one, two) = (self.t("1 muka", "One-sided"), self.t("Bolak-balik", "Two-sided"));
-                    ui.horizontal(|ui| {
-                        changed |= ui.selectable_value(&mut self.o.duplex, false, one).changed();
-                        changed |= ui.selectable_value(&mut self.o.duplex, true, two).changed();
-                    });
+                    changed |= seg(ui, &mut self.o.duplex, &[(false, one), (true, two)]);
                     let label = self.t("Kolom/baris otomatis", "Auto columns/rows");
                     changed |= ui.checkbox(&mut self.auto_grid, label).changed();
                     if self.auto_grid {
@@ -1279,7 +1601,7 @@ impl eframe::App for App {
                         changed |= ui.add(egui::DragValue::new(&mut self.rows).update_while_editing(false).range(1..=12)).changed();
                     });
                 });
-                group(self.t("Margin & jarak", "Margins & gaps"), "margin", false).show(ui, |ui| {
+                card(ui, 3, self.t("Margin & jarak", "Margins & gaps"), "margin", false, |ui| {
                     ui.horizontal(|ui| {
                         egui::Grid::new("margin_grid").num_columns(2).show(ui, |ui| {
                             let names = [self.t("Margin atas", "Top margin"), self.t("Margin bawah", "Bottom margin"),
@@ -1327,21 +1649,17 @@ impl eframe::App for App {
                         changed |= mm(ui, sy, &mut self.o.shift_y, -50.0, 50.0);
                     });
                 });
-                group("Bleed", "bleed", false).show(ui, |ui| {
+                card(ui, 4, "Bleed", "bleed", false, |ui| {
                     egui::Grid::new("bleed_grid").num_columns(2).show(ui, |ui| {
                         changed |= mm(ui, "Bleed", &mut self.o.bleed, 0.0, 20.0);
                     });
                     let (file, grow) = (self.t("Sudah ada di file", "Already in file"), self.t("Perbesar", "Enlarge"));
                     let mut source = if self.o.mirror { 2 } else if self.o.make_bleed { 1 } else { 0 };
-                    ui.horizontal(|ui| {
-                        for (i, label) in [file, grow, "Mirror"].into_iter().enumerate() {
-                            if ui.selectable_value(&mut source, i, label).changed() {
-                                self.o.make_bleed = i == 1;
-                                self.o.mirror = i == 2;
-                                changed = true;
-                            }
-                        }
-                    });
+                    if seg(ui, &mut source, &[(0, file), (1, grow), (2, "Mirror")]) {
+                        self.o.make_bleed = source == 1;
+                        self.o.mirror = source == 2;
+                        changed = true;
+                    }
                     if let Some(path) = &self.input {
                         if ui.button(self.t("Deteksi bleed file", "Detect file bleed")).clicked() {
                             let item = (self.o.item_w, self.o.item_h);
@@ -1366,7 +1684,7 @@ impl eframe::App for App {
                         changed = true;
                     }
                 });
-                group(self.t("Tanda potong", "Crop marks"), "tanda", false).show(ui, |ui| {
+                card(ui, 5, self.t("Tanda potong", "Crop marks"), "tanda", false, |ui| {
                     let label = self.t("Tampilkan", "Show");
                     changed |= ui.checkbox(&mut self.o.marks, label).changed();
                     let label = self.t("Tanda registrasi", "Registration marks");
@@ -1404,12 +1722,15 @@ impl eframe::App for App {
 
         let p = plan(self.cfg(), self.chosen().len(), self.src);
         let total = p.as_ref().map_or(1, |p| p.sheets.len());
+        if let Ok(p) = &p {
+            self.filmstrip(ctx, p, total);
+        }
         self.sheet = self.sheet.min(total - 1);
 
-        egui::TopBottomPanel::bottom("nav").show_separator_line(false).show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("nav").show_separator_line(false).frame(card_frame(&ctx.style())).show(ctx, |ui| {
             ui.add_space(4.0);
             let pad = ((ui.available_width() - self.bars[0]) / 2.0).max(0.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add_space(pad);
                 let start = ui.cursor().left();
                 let saddle = self.folded();
@@ -1435,12 +1756,7 @@ impl eframe::App for App {
                         self.sheet = (self.sheet ^ 1).min(total - 1);
                     }
                 }
-                self.bars[0] = ui.min_rect().right() - start;
-            });
-            let pad = ((ui.available_width() - self.bars[1]) / 2.0).max(0.0);
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                let start = ui.cursor().left();
+                ui.separator();
                 if ui.button("−").clicked() {
                     self.pzoom = (self.pzoom / 1.25).max(1.0);
                 }
@@ -1459,7 +1775,7 @@ impl eframe::App for App {
                     let label = self.t("Nomor halaman", "Page numbers");
                     ui.checkbox(&mut self.numbers, label);
                 }
-                self.bars[1] = ui.min_rect().right() - start;
+                self.bars[0] = ui.min_rect().right() - start;
             });
             if let Ok(p) = &p {
                 let mut info = format!("{} {} × {} · {} {:.1}%", self.t("Susunan", "Layout"), p.cols, p.rows,
@@ -1553,6 +1869,29 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().show(ui, |ui| self.number_window(ui));
             });
         self.number_open = open;
+        let mut open = self.preset_open;
+        let corner = pos2(ctx.screen_rect().right() - 340.0, 70.0);
+        egui::Window::new("Preset")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(corner)
+            .show(ctx, |ui| {
+                let changed = self.preset_menu(ui);
+                self.dirty |= changed;
+            });
+        self.preset_open = open;
+        let mut open = self.settings_open;
+        egui::Window::new(self.t("Pengaturan", "Settings"))
+            .id(egui::Id::new("jendela_pengaturan"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(corner)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.settings_menu(ui, ctx));
+            });
+        self.settings_open = open;
         let mut open = self.tile_open;
         egui::Window::new("Tile poster")
             .open(&mut open)
@@ -1566,7 +1905,7 @@ impl eframe::App for App {
 
 pub fn start() -> Res<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 700.0]).with_app_id("quick-imposing")
+        viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 800.0]).with_app_id("quick-imposing")
             .with_icon(egui::IconData {
                 rgba: include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba")).to_vec(),
                 width: 256,
