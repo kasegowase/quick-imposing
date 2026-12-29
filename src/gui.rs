@@ -628,9 +628,10 @@ fn migrate_config(old_dir: &Path, new_dir: &Path) {
 fn config() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| {
-        let dir = if cfg!(windows) {
-            PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("quick-imposing")
-        } else {
+        #[cfg(windows)]
+        let dir = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("quick-imposing");
+        #[cfg(not(windows))]
+        let dir = {
             let base = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config");
             let sub = base.join("quick-imposing");
             let _ = std::fs::create_dir_all(&sub);
