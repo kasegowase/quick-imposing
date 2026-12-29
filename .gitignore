@@ -1,2 +1,33 @@
-target/
-build/
+# Rust build output (Cargo.lock sengaja di-commit karena ini aplikasi/binary)
+/target/
+
+# Hasil build lokal (AppImage & paket Windows)
+/build/
+/package/
+/bin/
+/pdfium.tgz
+/*.AppImage
+/*.zip
+/*.tgz
+/update-windows-x64.exe
+
+# Backup & file sementara
+*.bak
+*.orig
+*.rej
+*.swp
+*~
+*.log
+
+# File environment & rahasia
+.env
+.env.*
+
+# IDE / editor
+.vscode/
+.idea/
+
+# File sistem OS
+.DS_Store
+Thumbs.db
+desktop.ini

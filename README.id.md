@@ -63,3 +63,9 @@ bash packaging/build-appimage.sh # bikin AppImage (tambah --install untuk ke men
 Sebelum produksi, cetak satu dummy dulu dan cek urutan halaman serta ukurannya.
 
 Preview memakai [PDFium](https://pdfium.googlesource.com/pdfium/).
+
+## Lisensi
+
+MIT — lihat [LICENSE](LICENSE).
+
+Lihat juga [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), dan [SECURITY.md](SECURITY.md).

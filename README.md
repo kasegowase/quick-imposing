@@ -63,3 +63,9 @@ bash packaging/build-appimage.sh # build the AppImage (add --install for the app
 Before a production run, print one dummy and check the page order and sizes.
 
 The preview uses [PDFium](https://pdfium.googlesource.com/pdfium/).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+See also [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).

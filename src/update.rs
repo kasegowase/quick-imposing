@@ -185,8 +185,8 @@ impl Updater {
         }
     }
 
-    /// Isi menu Pengaturan
-    pub fn settings(&mut self, ui: &mut egui::Ui, en: bool, off_file: PathBuf) {
+    /// Isi menu Pengaturan. Mengembalikan true kalau tombol cek update diklik.
+    pub fn settings(&mut self, ui: &mut egui::Ui, en: bool, off_file: PathBuf) -> bool {
         ui.separator();
         ui.label(format!("Quick Imposing {}", env!("CARGO_PKG_VERSION")));
         let label = if en { "Check for updates on start" } else { "Cek update saat dibuka" };
@@ -195,11 +195,13 @@ impl Updater {
         }
         let busy = matches!(self.state, State::Busy(..) | State::Done(_));
         let label = if en { "Check now" } else { "Cek sekarang" };
-        if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+        let clicked = ui.add_enabled(!busy, egui::Button::new(label)).clicked();
+        if clicked {
             self.manual = true;
             let ctx = ui.ctx().clone();
             self.run(&ctx, State::Busy("Mengecek update...", "Checking for updates..."), latest);
             ui.close_menu();
         }
+        clicked
     }
 }

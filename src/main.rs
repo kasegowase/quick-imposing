@@ -199,21 +199,34 @@ fn inherited(doc: &Document, mut id: ObjectId, key: &[u8]) -> Option<Object> {
     }
 }
 
-fn to_xobject(doc: &mut Document, page: ObjectId) -> Res<Page> {
+/// Ambil (bbox, rotasi, lebar, tinggi) halaman PDF tanpa membangun Form XObject
+fn page_metrics(doc: &Document, page: ObjectId) -> Res<([f32; 4], i32, f32, f32)> {
     let boxed = inherited(doc, page, b"CropBox")
         .or_else(|| inherited(doc, page, b"MediaBox"))
         .ok_or("halaman tanpa MediaBox")?;
     let b: Vec<f32> = boxed.as_array()?.iter().map(num).collect();
+    if b.len() < 4 {
+        return Err("MediaBox tidak valid".into());
+    }
     let (x0, y0) = (b[0].min(b[2]), b[1].min(b[3]));
     let (x1, y1) = (b[0].max(b[2]), b[1].max(b[3]));
     let rotate = inherited(doc, page, b"Rotate").map_or(0, |o| num(&o) as i32);
+    let (w, h) = match rotate.rem_euclid(360) {
+        90 | 270 => (y1 - y0, x1 - x0),
+        _ => (x1 - x0, y1 - y0),
+    };
+    Ok(([x0, y0, x1, y1], rotate, w, h))
+}
+
+fn to_xobject(doc: &mut Document, page: ObjectId) -> Res<Page> {
+    let ([x0, y0, x1, y1], rotate, w, h) = page_metrics(doc, page)?;
 
     // Geser ke titik (0,0) sekaligus terapkan rotasi halaman
-    let (m, w, h) = match rotate.rem_euclid(360) {
-        90 => ([0.0, -1.0, 1.0, 0.0, -y0, x1], y1 - y0, x1 - x0),
-        180 => ([-1.0, 0.0, 0.0, -1.0, x1, y1], x1 - x0, y1 - y0),
-        270 => ([0.0, 1.0, -1.0, 0.0, y1, -x0], y1 - y0, x1 - x0),
-        _ => ([1.0, 0.0, 0.0, 1.0, -x0, -y0], x1 - x0, y1 - y0),
+    let m = match rotate.rem_euclid(360) {
+        90 => [0.0, -1.0, 1.0, 0.0, -y0, x1],
+        180 => [-1.0, 0.0, 0.0, -1.0, x1, y1],
+        270 => [0.0, 1.0, -1.0, 0.0, y1, -x0],
+        _ => [1.0, 0.0, 0.0, 1.0, -x0, -y0],
     };
     let resources = inherited(doc, page, b"Resources")
         .unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
@@ -242,10 +255,15 @@ struct Sheet {
     xobjects: Dictionary,
 }
 
+/// Ukuran potong dalam pt dari dimensi halaman (w, h) pt (tanpa bleed bawaan file)
+fn trim_from_pt(w: f32, h: f32, o: Opts) -> (f32, f32) {
+    let b = if o.make_bleed || o.mirror { 0.0 } else { o.bleed * MM };
+    ((w - 2.0 * b).max(1.0), (h - 2.0 * b).max(1.0))
+}
+
 /// Ukuran potong halaman asal dalam pt (tanpa bleed bawaan file)
 fn source_trim(p: Page, o: Opts) -> (f32, f32) {
-    let b = if o.make_bleed || o.mirror { 0.0 } else { o.bleed * MM };
-    ((p.w - 2.0 * b).max(1.0), (p.h - 2.0 * b).max(1.0))
+    trim_from_pt(p.w, p.h, o)
 }
 
 impl Sheet {
@@ -328,16 +346,24 @@ impl Sheet {
         }
         let above = top + 8.0;
         if o.info && h - above >= 2.5 {
-            self.text((fx + 6.0) * MM, above * MM, 6.0, false, info);
+            self.text(left.max(6.0) * MM, above * MM, 6.0, false, info);
         }
         if o.colorbar {
-            let size = ((fw / 2.0 - 12.0) / 11.0).min(5.0).min(h - top - 1.0);
+            let span = right - left - 12.0;
+            let use_span = span >= 22.0;
+            let avail_w = if use_span { span } else { (w - 12.0).max(0.0) };
+            let size = (avail_w / 11.0).min(5.0).min(h - top - 1.0);
+            let base_x = if use_span {
+                left + 6.0
+            } else {
+                (w - size * 11.0) / 2.0
+            };
             if size >= 2.0 {
                 let colors: [[f32; 4]; 11] = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.],
                     [0., 0., 0., 1.], [1., 1., 0., 0.], [1., 0., 1., 0.], [0., 1., 1., 0.],
                     [0., 0., 0., 0.75], [0., 0., 0., 0.5], [0., 0., 0., 0.25], [1., 1., 1., 1.]];
                 for (i, [c, m, y, k]) in colors.into_iter().enumerate() {
-                    let (x, by, s) = ((fx + 6.0 + i as f32 * size) * MM, (top + 1.0) * MM, size * MM);
+                    let (x, by, s) = ((base_x + i as f32 * size) * MM, (top + 1.0) * MM, size * MM);
                     self.ops += &format!("q {c} {m} {y} {k} k {x} {by} {s} {s} re f Q\n");
                     let label = ["C", "M", "Y", "K", "CM", "CY", "MY", "75", "50", "25", "CMYK"][i];
                     let font = s * 0.28;
@@ -393,13 +419,19 @@ fn numbered<T: Copy>(list: Vec<T>, cfg: Cfg, src: (f32, f32), o: Opts) -> Vec<T>
     if !o.num_on || cfg.kind != Kind::Repeat || list.is_empty() {
         return list;
     }
-    let per = plan(cfg, 1, src).map_or(1, |p| p.sheets[0].len());
-    let unit = if cfg.duplex && list.len() > 1 { 2 } else { 1 };
-    list[..unit].repeat(o.num_count.div_ceil(per).max(1))
+    let per = plan(cfg, 1, src).map_or(1, |p| p.sheets[0].len()).max(1);
+    let sheets = o.num_count.div_ceil(per).max(1);
+    if cfg.duplex {
+        // desain 1 halaman diduplikasi ke sisi depan & belakang tiap lembar
+        let pair = if list.len() > 1 { [list[0], list[1]] } else { [list[0], list[0]] };
+        pair.repeat(sheets)
+    } else {
+        list[..1].repeat(sheets)
+    }
 }
 
-fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: f32, o: Opts)
-    -> Res<()> {
+fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: f32, o: Opts,
+    sheet_stick: Option<&stick::Stick>) -> Res<()> {
     let (doc, pages) = load(input)?;
     let chosen = layout::select(pages.len(), o.from, o.to, o.part, o.cover_single);
     let pages: Vec<Page> = chosen.iter().map(|&i| pages[i]).collect();
@@ -422,17 +454,22 @@ fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: 
     let name: String = std::path::Path::new(input).file_name().unwrap_or_default()
         .to_string_lossy().chars().take(60).collect();
     let total = p.sheets.len();
+    let (mut seen, mut stamped) = (0, 0);
     let sheets = p.sheets.iter().enumerate().map(|(n, slots)| {
         let mut s = Sheet::default();
         for slot in slots {
             if let Some(i) = slot.page {
+                let (sx, sy) = if slot.flip {
+                    (-slot.creep * o.creep - o.shift_x, -o.shift_y)
+                } else {
+                    (slot.creep * o.creep + o.shift_x, o.shift_y)
+                };
                 s.place(pages[i], slot.trim.map(|v| v * MM), slot.clip.map(|v| v * MM), p.rot,
-                    [(if slot.flip { -slot.creep } else { slot.creep } * o.creep + o.shift_x) * MM, o.shift_y * MM],
-                    slot.flip, o);
+                    [sx * MM, sy * MM], slot.flip, o);
             }
         }
         if o.marks {
-            for l in layout::marks(slots, o.bleed, o.mark_off, o.mark_len) {
+            for l in layout::marks(slots, (p.w, p.h), o.bleed, o.mark_off, o.mark_len) {
                 s.line(l, o.mark_w);
             }
         }
@@ -448,6 +485,9 @@ fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: 
             }
         }
         s.extras(slots, p.w, p.h, &format!("{name}   {}/{total}", n + 1), o);
+        if let Some(st) = sheet_stick {
+            stick::stamp_sheet(&mut s, st, n + 1, (p.w * MM, p.h * MM), &mut seen, &mut stamped);
+        }
         s
     }).collect();
     write(doc, sheets, p.w * MM, p.h * MM, output)
@@ -521,19 +561,33 @@ fn detect_bleed(path: &str, item: (f32, f32)) -> Option<f32> {
     (bleed > 0.1 && bleed <= 20.0).then(|| (bleed * 100.0).round() / 100.0)
 }
 
-fn load(path: &str) -> Res<(Document, Vec<Page>)> {
-    let mut doc = if images::is_image(path) { images::to_document(path)? } else { Document::load(path)? };
+/// Buka PDF/gambar, tolak dokumen terenkripsi atau kosong, kembalikan daftar id halaman
+fn open_doc(path: &str) -> Res<(Document, Vec<ObjectId>)> {
+    let doc = if images::is_image(path) { images::to_document(path)? } else { Document::load(path)? };
     if doc.is_encrypted() {
         return Err("PDF terenkripsi belum didukung".into());
     }
     let ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    if ids.is_empty() {
+        return Err("PDF tidak punya halaman".into());
+    }
+    Ok((doc, ids))
+}
+
+/// Baca ukuran semua halaman (pt) tanpa membangun Form XObject atau menyalin isi halaman
+fn inspect(path: &str) -> Res<Vec<(f32, f32)>> {
+    let (doc, ids) = open_doc(path)?;
+    ids.into_iter()
+        .map(|id| page_metrics(&doc, id).map(|(_, _, w, h)| (w, h)))
+        .collect()
+}
+
+fn load(path: &str) -> Res<(Document, Vec<Page>)> {
+    let (mut doc, ids) = open_doc(path)?;
     let pages = ids
         .into_iter()
         .map(|id| to_xobject(&mut doc, id))
         .collect::<Res<Vec<_>>>()?;
-    if pages.is_empty() {
-        return Err("PDF tidak punya halaman".into());
-    }
     Ok((doc, pages))
 }
 
@@ -542,18 +596,18 @@ fn main() -> Res<()> {
     if std::env::args().len() == 1 {
         return gui::start();
     }
-    run(Cli::parse().mode)
+    run(Cli::parse().mode, None)
 }
 
-fn run(mode: Mode) -> Res<()> {
+fn run(mode: Mode, sheet_stick: Option<&stick::Stick>) -> Res<()> {
     match mode {
         Mode::SaddleStitch { input, output, gap, o } => {
             let kind = if o.section > 0 { Kind::Perfect } else { Kind::Saddle };
-            impose(&input, &output, kind, 2, 1, gap, o)
+            impose(&input, &output, kind, 2, 1, gap, o, sheet_stick)
         }
         Mode::Nup { input, output, cols, rows, gap, stack, repeat, o } => {
             let kind = if repeat { Kind::Repeat } else if stack { Kind::Stack } else { Kind::Nup };
-            impose(&input, &output, kind, cols, rows, gap, o)
+            impose(&input, &output, kind, cols, rows, gap, o, sheet_stick)
         }
     }
 }
@@ -600,5 +654,30 @@ mod tests {
         assert!(catalog.has(b"OutputIntents") && catalog.has(b"OCProperties"));
         assert!(result.objects.values().any(|o| matches!(o, Object::Stream(s) if s.dict.has(b"Group"))));
         let _ = (std::fs::remove_file(input), std::fs::remove_file(output));
+    }
+
+    #[test]
+    fn nomor_tiket_satu_halaman_bolak_balik() {
+        let Mode::Nup { o, .. } = Cli::try_parse_from([
+            "imposisi", "nup", "a.pdf", "b.pdf",
+            "--repeat", "--duplex", "--num-on", "--num-count", "75",
+        ]).unwrap().mode else { panic!("mode harus Nup") };
+        let cfg = Cfg {
+            kind: Kind::Repeat, paper: (320.0, 450.0), item: (90.0, 55.0),
+            cols: 0, rows: 0, margin: (0.0, 0.0), offset: (0.0, 0.0), up: 0,
+            gap: 0.0, duplex: true, front_only: false, bleed: 0.0, section: 0, fold_gap: 0.0,
+        };
+        let per = plan(cfg, 1, (90.0, 55.0)).unwrap().sheets[0].len();
+        let sheets = 75_usize.div_ceil(per);
+        let one = numbered(vec![42usize], cfg, (90.0, 55.0), o);
+        assert_eq!(one.len(), sheets * 2);
+        assert!(one.iter().all(|&p| p == 42));
+        let two = numbered(vec![1usize, 2], cfg, (90.0, 55.0), o);
+        assert_eq!(two.len(), sheets * 2);
+        assert_eq!(&two[..4.min(two.len())], &[1, 2, 1, 2][..4.min(two.len())]);
+        let mut simplex = cfg;
+        simplex.duplex = false;
+        let single = numbered(vec![7usize], simplex, (90.0, 55.0), o);
+        assert_eq!(single.len(), sheets);
     }
 }

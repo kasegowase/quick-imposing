@@ -284,28 +284,41 @@ fn single(c: Cfg, pages: usize, src: (f32, f32)) -> Result<Plan, &'static str> {
     Ok(Plan { w, h, cols, rows, scale, rot, sheets })
 }
 
-/// Garis tanda potong. `off` = jarak dari garis potong, `length` = panjang (mm)
-pub fn marks(slots: &[Slot], bleed: f32, off: f32, length: f32) -> Vec<[f32; 4]> {
+/// Garis tanda potong. `sheet` = ukuran kertas (mm), `off` = jarak dari garis potong, `length` = panjang (mm)
+pub fn marks(slots: &[Slot], sheet: (f32, f32), bleed: f32, off: f32, length: f32) -> Vec<[f32; 4]> {
     let (mut xs, mut ys) = (Vec::new(), Vec::new());
     for s in slots {
         let [x, y, w, h] = s.trim;
         xs.extend([x, x + w]);
         ys.extend([y, y + h]);
     }
-    let min = |v: &[f32]| v.iter().copied().fold(f32::MAX, f32::min);
-    let max = |v: &[f32]| v.iter().copied().fold(f32::MIN, f32::max);
-    let (l, r, bt, tp) = (min(&xs), max(&xs), min(&ys), max(&ys));
+    xs.sort_by(f32::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    ys.sort_by(f32::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    let (Some(&l), Some(&r), Some(&bt), Some(&tp)) = (xs.first(), xs.last(), ys.first(), ys.last()) else {
+        return Vec::new();
+    };
     let off = off.max(bleed); // jangan masuk area bleed
-    let len = (l - off).min(bt - off).min(length); // jangan keluar kertas
+    let len_l = (l - off).min(length);
+    let len_r = (sheet.0 - r - off).min(length);
+    let len_b = (bt - off).min(length);
+    let len_t = (sheet.1 - tp - off).min(length);
     let mut out = Vec::new();
-    if len > 0.0 {
-        for x in xs {
-            out.push([x, bt - off, x, bt - off - len]);
-            out.push([x, tp + off, x, tp + off + len]);
+    for x in xs {
+        if len_b > 0.0 {
+            out.push([x, bt - off, x, bt - off - len_b]);
         }
-        for y in ys {
-            out.push([l - off, y, l - off - len, y]);
-            out.push([r + off, y, r + off + len, y]);
+        if len_t > 0.0 {
+            out.push([x, tp + off, x, tp + off + len_t]);
+        }
+    }
+    for y in ys {
+        if len_l > 0.0 {
+            out.push([l - off, y, l - off - len_l, y]);
+        }
+        if len_r > 0.0 {
+            out.push([r + off, y, r + off + len_r, y]);
         }
     }
     out
@@ -363,5 +376,17 @@ mod tests {
         assert_eq!(first(Kind::Saddle, 1), (4, vec![2, 15, 3, 14]));
         assert_eq!(first(Kind::Repeat, 0), (16, vec![1, 1, 1, 1]));
         assert_eq!(first(Kind::Stack, 0), (4, vec![1, 5, 9, 13]));
+    }
+
+    #[test]
+    fn marks_batas_dan_dedup() {
+        assert!(marks(&[], (320.0, 450.0), 0.0, 2.0, 5.0).is_empty());
+        let a = Slot { page: Some(0), trim: [10.0, 10.0, 100.0, 100.0], clip: [10.0, 10.0, 110.0, 110.0], flip: false, creep: 0.0 };
+        let b = Slot { page: Some(1), trim: [110.0, 10.0, 100.0, 100.0], clip: [110.0, 10.0, 210.0, 110.0], flip: false, creep: 0.0 };
+        // kertas 214 x 120: kanan tersisa 2 mm setelah offset 2 mm, sisi lain penuh 5 mm
+        let m = marks(&[a, b], (214.0, 120.0), 0.0, 2.0, 5.0);
+        // 3 nilai x unik x 2 sisi + 2 nilai y unik x 2 sisi = 10 garis
+        assert_eq!(m.len(), 10);
+        assert!(m.iter().any(|l| (l[0] - 212.0).abs() < 0.01 && (l[2] - 214.0).abs() < 0.01));
     }
 }

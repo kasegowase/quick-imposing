@@ -2,6 +2,7 @@
 <component type="desktop-application">
   <id>quick-imposing</id>
   <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
   <name>Quick Imposing</name>
   <summary>PDF imposition for print shops</summary>
   <description>

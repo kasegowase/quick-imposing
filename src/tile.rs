@@ -57,7 +57,7 @@ pub fn export(input: &str, output: &str, t: Tile) -> Res<()> {
                     page: None, trim: [x, y, vw, vh], clip: [x, y, x + vw, y + vh],
                     creep: 0.0, flip: false,
                 };
-                for line in layout::marks(&[slot], 0.0, 1.0, 5.0) {
+                for line in layout::marks(&[slot], paper, 0.0, 1.0, 5.0) {
                     sheet.line(line, 0.25);
                 }
                 let label = format!("hal {}  baris {}  kolom {}", n + 1, row + 1, col + 1);

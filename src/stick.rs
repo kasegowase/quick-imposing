@@ -1,5 +1,5 @@
 //! Stick on text & numbers: tulis teks dan nomor ke halaman PDF
-use crate::{load, write, Res, Sheet, MM};
+use crate::{open_doc, to_xobject, write, Res, Sheet, MM};
 
 pub const FONTS: [&str; 3] = ["Helvetica", "Times-Roman", "Courier"];
 
@@ -51,45 +51,82 @@ fn escape(text: &str) -> String {
     }).collect()
 }
 
-/// `only`: hanya tulis halaman itu (untuk preview), nomornya tetap sama
+/// Hitung teks untuk halaman ke-`n` (mulai 1) sambil memajukan penghitung `seen`/`stamped`
+fn next_text(s: &Stick, n: usize, seen: &mut usize, stamped: &mut usize) -> Option<String> {
+    let chosen = n >= s.from && (s.to == 0 || n <= s.to)
+        && (s.parity == 0 || n % 2 == s.parity % 2);
+    if !chosen {
+        return None;
+    }
+    let out = if *seen % s.every.max(1) == 0 {
+        let mut text = s.before.clone();
+        if s.numbering {
+            let value = s.start + *stamped / s.repeat.max(1) * s.step;
+            text += &format!("{value:0w$}", w = s.digits.clamp(1, 12));
+        }
+        text += &s.after;
+        *stamped += 1;
+        Some(text)
+    } else {
+        None
+    };
+    *seen += 1;
+    out
+}
+
+/// Tambah teks/nomor ke `sheet` jika halaman/lembar ke-`n` (mulai 1) lolos filter
+pub(crate) fn stamp_sheet(sheet: &mut Sheet, s: &Stick, n: usize, (w, h): (f32, f32),
+    seen: &mut usize, stamped: &mut usize) {
+    let Some(text) = next_text(s, n, seen, stamped) else { return };
+    let (dx, dy, wide) = (s.x * MM, s.y * MM, width(&text, s.font) * s.size);
+    let x = match s.anchor % 3 {
+        0 => dx,
+        1 => (w - wide) / 2.0 + dx,
+        _ => w - dx - wide,
+    };
+    let y = if s.anchor < 3 { h - dy - s.size * 0.72 } else { dy };
+    let color = if s.registration { "1 1 1 1" } else { "0 0 0 1" };
+    sheet.ops += &format!("q BT {color} k /F{} {} Tf {x} {y} Td ({}) Tj ET Q\n",
+        s.font.min(FONTS.len() - 1), s.size, escape(&text));
+}
+
+/// `only`: hanya bangun dan tulis halaman itu (untuk preview), nomornya tetap sama
 pub fn export(input: &str, output: &str, s: &Stick, only: Option<usize>) -> Res<()> {
-    let (doc, pages) = load(input)?;
+    let (mut doc, ids) = open_doc(input)?;
     let mut sheets = Vec::new();
     let mut seen = 0; // halaman yang lolos rentang dan ganjil/genap
     let mut stamped = 0;
-    for (i, page) in pages.iter().enumerate() {
+    for (i, id) in ids.into_iter().enumerate() {
         let n = i + 1;
+        if let Some(p) = only {
+            if n > p {
+                break;
+            }
+            if n < p {
+                let _ = next_text(s, n, &mut seen, &mut stamped);
+                continue;
+            }
+        }
+        let page = to_xobject(&mut doc, id)?;
         let mut sheet = Sheet { size: Some((page.w, page.h)), ..Default::default() };
         let name = format!("P{}", page.id.0);
         sheet.ops += &format!("q /{name} Do Q\n");
         sheet.xobjects.set(name, page.id);
-        let chosen = n >= s.from && (s.to == 0 || n <= s.to)
-            && (s.parity == 0 || n % 2 == s.parity % 2);
-        if chosen {
-            if seen % s.every.max(1) == 0 {
-                let mut text = s.before.clone();
-                if s.numbering {
-                    let value = s.start + stamped / s.repeat.max(1) * s.step;
-                    text += &format!("{value:0w$}", w = s.digits.clamp(1, 12));
-                }
-                text += &s.after;
-                stamped += 1;
-                let (dx, dy, wide) = (s.x * MM, s.y * MM, width(&text, s.font) * s.size);
-                let x = match s.anchor % 3 {
-                    0 => dx,
-                    1 => (page.w - wide) / 2.0 + dx,
-                    _ => page.w - dx - wide,
-                };
-                let y = if s.anchor < 3 { page.h - dy - s.size * 0.72 } else { dy };
-                let color = if s.registration { "1 1 1 1" } else { "0 0 0 1" };
-                sheet.ops += &format!("q BT {color} k /F{} {} Tf {x} {y} Td ({}) Tj ET Q\n",
-                    s.font, s.size, escape(&text));
-            }
-            seen += 1;
-        }
-        if only.map_or(true, |p| p == n) {
-            sheets.push(sheet);
-        }
+        stamp_sheet(&mut sheet, s, n, (page.w, page.h), &mut seen, &mut stamped);
+        sheets.push(sheet);
     }
     write(doc, sheets, 0.0, 0.0, output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urutan_nomor_parity_dan_lompat() {
+        let s = Stick { start: 10, digits: 3, every: 2, parity: 1, from: 1, to: 10, ..Default::default() };
+        let (mut seen, mut stamped) = (0, 0);
+        let got: Vec<_> = (1..=6).map(|n| next_text(&s, n, &mut seen, &mut stamped)).collect();
+        assert_eq!(got, vec![Some("010".into()), None, None, None, Some("011".into()), None]);
+    }
 }
