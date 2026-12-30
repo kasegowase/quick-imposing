@@ -14,6 +14,7 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - mod.rs: struct App, semua method App, tampilan utama (update), start
 - sidebar.rs: panel kiri (kartu Mode sampai Tanda potong). Ubah setelan di panel kiri = buka file ini
 - footer.rs: panel bawah (Export PDF, navigasi, zoom, info susunan)
+- header.rs: baris atas (logo, tombol file, nama file, Tools)
 - theme.rs: warna, tema, latar
 - draw.rs: gradasi, ikon, bintang
 - widgets.rs: kartu, tombol, segmen, jendela
