@@ -11,11 +11,13 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - pages.rs + gui/pages.rs: Page tools (gandakan, pindah, hapus, putar).
 
 ## src/gui/
-- mod.rs: struct App, semua method App, tampilan utama (update), start
+- mod.rs: struct App, buka/tutup file, preset, worker, kerangka update, start
 - sidebar.rs: panel kiri (kartu Mode sampai Tanda potong). Ubah setelan di panel kiri = buka file ini
 - footer.rs: panel bawah (Export PDF, navigasi, zoom, info susunan)
 - header.rs: baris atas (logo, tombol file, nama file, Tools)
 - preview.rs: susun PDF, render, panel tengah, filmstrip, skema, export
+- number.rs: jendela Nomor & teks
+- tools.rs: menu Tools, jendela hitungan bahan, preset, pengaturan, tile
 - theme.rs: warna, tema, latar
 - draw.rs: gradasi, ikon, bintang
 - widgets.rs: kartu, tombol, segmen, jendela
@@ -32,5 +34,5 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 ## Status
 - Versi 0.5.0. Tahap 1 pemecahan gui.rs lolos dan di-commit.
 - Mode Manual: mesin dan menu klik selesai ditulis.
-- Berikutnya: tahap 2 (pecah mod.rs: menu, tools, preview, header, sidebar, footer), lalu rapikan tampilan.
+- Tahap 2 selesai (mod.rs dipecah). Berikutnya: rapikan tampilan, pecah main.rs.
 - Mode awal netral (field neutral di App): preview satu halaman sampai mode dipilih.
