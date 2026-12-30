@@ -43,6 +43,9 @@ struct App {
     pages: usize,
     kind: Kind,
     film_open: bool, // filmstrip disembunyikan sampai tombol di tepi kanan diklik
+    neutral_marks: bool, // tanda potong di mode netral, awalnya mati
+    sel: std::collections::BTreeSet<usize>, // halaman yang diblok di filmstrip
+    anchor: usize, // awal blok Shift+klik
     neutral: bool, // belum pilih mode: tampil satu halaman apa adanya
     manual_on: bool, // mode Manual menumpang di atas `kind`
     manual: crate::manual::ManualState,
@@ -131,7 +134,7 @@ impl App {
         let (stamp_tx, stamp_rx) = channel();
         Self {
             version: 0, cache: HashMap::new(), pending: None, tx, rx,
-            input: None, src: (148.0, 210.0), pages: 16, kind: Kind::Nup, film_open: false, neutral: true, manual_on: false, manual: Default::default(), manual_per: 0, manual_pos: None,
+            input: None, src: (148.0, 210.0), pages: 16, kind: Kind::Nup, film_open: false, neutral: true, neutral_marks: false, sel: Default::default(), anchor: 0, manual_on: false, manual: Default::default(), manual_per: 0, manual_pos: None,
             custom_paper: true, custom_item: false, cols: 2, rows: 2, auto_grid: true, gap: 4.0,
             saddle_gap: 0.0, section: 16, numbers: false, scroll: 0.0, pzoom: 1.0,
             zoom: saved.split_whitespace().nth(2).and_then(|z| z.parse().ok()).unwrap_or(1.3),
@@ -206,6 +209,8 @@ impl App {
 
     /// Buka file dari awal (rentang halaman direset, isi file dibaca ulang)
     fn load_file(&mut self, path: PathBuf) {
+        self.sel.clear();
+        self.anchor = 0;
         if let Some(old) = self.numbered_tmp.take() {
             if old != path {
                 self.stale_pdfs.push(old);

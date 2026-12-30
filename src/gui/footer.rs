@@ -46,7 +46,7 @@ impl App {
             let left_content = left_ui.scope(|ui| {
                 let export = egui::Button::new(egui::RichText::new("Export PDF").strong().color(on)).fill(rgb(accent));
                 let size = vec2(ui.available_width(), if compact { 28.0 } else { 32.0 });
-                let ready = !self.neutral && self.ready && !self.dirty && !self.gen_busy && self.ready_pdf.is_some();
+                let ready = self.input.is_some() && self.ready && !self.dirty && !self.gen_busy && self.ready_pdf.is_some();
                 if ui.add_enabled_ui(ready, |ui| ui.add_sized(size, export)).inner.clicked() {
                     self.export();
                 }
@@ -54,8 +54,6 @@ impl App {
                     self.t("Buka PDF dulu", "Open a PDF first").to_string()
                 } else if self.gen_busy {
                     self.t("Menyusun preview...", "Building preview...").to_string()
-                } else if self.neutral && self.status.is_empty() {
-                    self.t("Pilih mode dulu", "Choose a mode first").to_string()
                 } else {
                     self.status.clone()
                 };

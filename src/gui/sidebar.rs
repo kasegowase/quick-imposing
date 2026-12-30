@@ -61,18 +61,18 @@ impl App {
                         changed |= self.manual_controls(ui);
                     }
                 });
-                if self.neutral {
-                    return;
-                }
                 let saddle = self.folded();
                 card(ui, 2, self.t("Kertas & ukuran", "Paper & size"), "kertas", true, |ui| {
+                    if !self.neutral {
                     let title = self.t("Kertas cetak", "Print sheet");
                     changed |= size_picker(ui, title, PAPERS, &mut self.o.width, &mut self.o.height, &mut self.custom_paper, (320.0, 450.0), self.en, "kertas", &mut self.sizes[0], &mut self.size_names[0]);
                     ui.add_space(6.0);
                     ui.separator();
                     ui.add_space(4.0);
+                    }
                     let title = self.t("Ukuran jadi", "Finished size");
                     changed |= size_picker(ui, title, ITEMS, &mut self.o.item_w, &mut self.o.item_h, &mut self.custom_item, (148.0, 210.0), self.en, "jadi", &mut self.sizes[1], &mut self.size_names[1]);
+                    if !self.neutral {
                     ui.horizontal(|ui| {
                         ui.label(self.t("Jumlah halaman", "Page count"));
                         let drag = egui::DragValue::new(&mut self.pages).update_while_editing(false).range(1..=2000);
@@ -86,6 +86,7 @@ impl App {
                             changed |= ui.add(egui::DragValue::new(&mut self.o.to).update_while_editing(false).range(self.o.from..=self.file_pages)).changed();
                         });
                     }
+                    }
                     let mut keep = !self.o.stretch;
                     let label = self.t("Proporsional", "Keep proportions");
                     if ui.checkbox(&mut keep, label).changed() {
@@ -93,6 +94,7 @@ impl App {
                         changed = true;
                     }
                 });
+                if !self.neutral {
                 card(ui, 3, self.t("Susunan", "Layout"), "susunan", true, |ui| {
                     if saddle {
                         ui.label(self.t("Halaman per sisi", "Pages per side"));
@@ -140,6 +142,7 @@ impl App {
                         changed |= ui.add(egui::DragValue::new(&mut self.rows).update_while_editing(false).range(1..=12)).changed();
                     });
                 });
+                }
                 card(ui, 4, "Bleed", "bleed", false, |ui| {
                     egui::Grid::new("bleed_grid").num_columns(2).show(ui, |ui| {
                         changed |= mm(ui, "Bleed", &mut self.o.bleed, 0.0, 20.0);
@@ -172,6 +175,7 @@ impl App {
                         }
                     }
                 });
+                if !self.neutral {
                 card(ui, 5, self.t("Margin & jarak", "Margins & gaps"), "margin", false, |ui| {
                     ui.horizontal(|ui| {
                         egui::Grid::new("margin_grid").num_columns(2).show(ui, |ui| {
@@ -220,14 +224,18 @@ impl App {
                         changed |= mm(ui, sy, &mut self.o.shift_y, -50.0, 50.0);
                     });
                 });
+                }
                 card(ui, 6, self.t("Tanda potong", "Crop marks"), "tanda", false, |ui| {
                     let label = self.t("Tampilkan", "Show");
-                    changed |= ui.checkbox(&mut self.o.marks, label).changed();
+                    let marks = if self.neutral { &mut self.neutral_marks } else { &mut self.o.marks };
+                    changed |= ui.checkbox(marks, label).changed();
+                    if !self.neutral {
                     let label = self.t("Tanda registrasi", "Registration marks");
                     changed |= ui.checkbox(&mut self.o.reg, label).changed();
                     changed |= ui.checkbox(&mut self.o.colorbar, "Color bar").changed();
                     let label = self.t("Nama file", "File name");
                     changed |= ui.checkbox(&mut self.o.info, label).changed();
+                    }
                     egui::Grid::new("tanda_grid").num_columns(2).show(ui, |ui| {
                         let (len, off) = (self.t("Panjang", "Length"), self.t("Jarak", "Offset"));
                         changed |= mm(ui, len, &mut self.o.mark_len, 0.0, 30.0);

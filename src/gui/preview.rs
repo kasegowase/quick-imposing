@@ -4,6 +4,7 @@ use super::*;
 
 impl App {
     pub(super) fn preview_panel(&mut self, ctx: &egui::Context, compact: bool) {
+        self.size_label(ctx);
         let p = self.sheet_plan();
         let total = p.as_ref().map_or(1, |p| p.sheets.len());
         self.sheet = self.sheet.min(total - 1);
@@ -98,6 +99,7 @@ impl App {
             let (stack, repeat) = (self.kind == Kind::Stack, self.kind == Kind::Repeat);
             Mode::Nup { input, output, cols, rows, gap, stack, repeat, o }
         };
+        let single = self.single_opts();
         let sheet_stick = self.sheet_on.then(|| self.sheet_stick.clone());
         let edits = self.sheet_edits().cloned();
         let (tx, ctx) = (self.gen_tx.clone(), ctx.clone());
@@ -110,10 +112,7 @@ impl App {
                 .map_err(|e| e.to_string())
                 .and_then(|_| {
                     let made = if neutral {
-                        crate::open_doc(&source).and_then(|(mut doc, _)| {
-                            doc.save(&pdf_path)?;
-                            Ok(())
-                        })
+                        crate::single(&source, &pdf_path.to_string_lossy(), single)
                     } else {
                         run(mode, sheet_stick.as_ref(), edits.as_ref())
                     };
@@ -164,6 +163,42 @@ impl App {
         };
     }
 
+    /// Ukuran kecil di bawah halaman, muncul saat mouse didekatkan ke bawah
+    fn size_label(&self, ctx: &egui::Context) {
+        if self.input.is_none() {
+            return;
+        }
+        let size = |(w, h): (f32, f32)| format!("{} × {}", (w * 10.0).round() / 10.0, (h * 10.0).round() / 10.0);
+        let text = if self.neutral {
+            let Some((from, to)) = self.page_mm(self.sheet) else { return };
+            let changed = (from.0 - to.0).abs() > 0.1 || (from.1 - to.1).abs() > 0.1;
+            let mut text = if changed { format!("{}  »  {} mm", size(from), size(to)) } else { format!("{} mm", size(from)) };
+            if self.o.bleed > 0.0 {
+                text += &format!("  + bleed {} mm", self.o.bleed);
+            }
+            text
+        } else {
+            let Ok(p) = self.sheet_plan() else { return };
+            format!("{} {} mm", self.t("Lembar", "Sheet"), size((p.w, p.h)))
+        };
+        let free = ctx.available_rect();
+        let near = ctx.input(|i| i.pointer.hover_pos())
+            .is_some_and(|m| free.contains(m) && m.y > free.bottom() - 90.0);
+        if !near {
+            return;
+        }
+        egui::Area::new(egui::Id::new("ukuran_halaman"))
+            .pivot(Align2::CENTER_BOTTOM)
+            .fixed_pos(pos2(free.center().x, free.bottom() - 10.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                let fill = ui.visuals().window_fill.gamma_multiply(0.6);
+                egui::Frame::popup(ui.style()).shadow(egui::epaint::Shadow::NONE).stroke(Stroke::NONE).fill(fill).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(text).size(11.0)).extend());
+                });
+            });
+    }
+
     /// Thumbnail di kanan: hanya yang terlihat yang dirender, di background
     pub(super) fn filmstrip(&mut self, ctx: &egui::Context, p: &layout::Plan, total: usize) {
         let unit = if self.two_sided() { 2 } else { 1 };
@@ -189,6 +224,9 @@ impl App {
                 .default_width(self.thumb_width)
                 .width_range(96.0..=360.0)
         };
+        // blok & menu klik kanan hanya di mode netral, di sana satu thumbnail = satu halaman
+        let pickable = self.neutral && self.input.is_some();
+        let mut action = None;
         let panel = side.show(ctx, |ui| {
                 let pad_x = if compact { 3.0 } else { 6.0 };
                 let width = (ui.available_width() - if compact { 10.0 } else { 28.0 }).max(24.0);
@@ -201,7 +239,7 @@ impl App {
                         let (area, click) = ui.allocate_exact_size(vec2(ui.available_width(), row), egui::Sense::click());
                         let image = Rect::from_min_size(pos2(area.center().x - width / 2.0, area.top() + 3.0), vec2(width, height));
                         let visuals = ui.visuals();
-                        let border = if self.sheet / unit == n {
+                        let border = if self.sheet / unit == n || (pickable && self.sel.contains(&index)) {
                             Stroke::new(2.0_f32, visuals.selection.bg_fill)
                         } else {
                             Stroke::new(2.0_f32, visuals.widgets.noninteractive.bg_stroke.color)
@@ -236,7 +274,28 @@ impl App {
                             ui.visuals().text_color(),
                         );
                         if click.clicked() {
+                            let keys = ui.input(|i| i.modifiers);
+                            if keys.shift {
+                                let (a, b) = (self.anchor.min(index), self.anchor.max(index));
+                                self.sel = (a..=b).collect();
+                            } else if keys.command {
+                                if !self.sel.remove(&index) {
+                                    self.sel.insert(index);
+                                }
+                                self.anchor = index;
+                            } else {
+                                self.sel = [index].into();
+                                self.anchor = index;
+                            }
                             self.sheet = index;
+                        }
+                        if pickable {
+                            // klik kanan di luar blok = pilih halaman itu saja
+                            if click.secondary_clicked() && !self.sel.contains(&index) {
+                                self.sel = [index].into();
+                                self.anchor = index;
+                            }
+                            click.context_menu(|ui| self.page_menu(ui, &mut action));
                         }
                     }
                 });
@@ -246,6 +305,21 @@ impl App {
         if !compact && (width - self.thumb_width).abs() > 1.0 && !ctx.input(|i| i.pointer.any_down()) {
             self.thumb_width = width;
             let _ = std::fs::write(thumb_file(), width.to_string());
+        }
+        if pickable && !ctx.wants_keyboard_input() {
+            ctx.input(|i| {
+                for event in &i.events {
+                    match event {
+                        egui::Event::Copy => action = Some(pages::PageAction::Copy),
+                        egui::Event::Cut => action = Some(pages::PageAction::Cut),
+                        egui::Event::Paste(_) if self.pt.can_paste() => action = Some(pages::PageAction::Paste),
+                        _ => {}
+                    }
+                }
+            });
+        }
+        if let Some(action) = action {
+            self.page_action(ctx, action);
         }
     }
 

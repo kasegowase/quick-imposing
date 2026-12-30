@@ -3,8 +3,14 @@
 use super::*;
 use crate::pages::{Op, Range};
 
+#[derive(Clone, Copy)]
+pub(super) enum PageAction {
+    InsertFile, InsertBlank, Extract, Replace, Delete, Rotate(i64), Cut, Copy, Paste, Revert,
+}
+
 pub(super) struct PageTools {
     pub(super) open: bool,
+    clip: Option<PathBuf>, // halaman hasil Cut/Copy
     tab: usize,
     scope: usize, // 0 satu halaman, 1 semua, 2 dari-sampai
     from: usize,
@@ -20,7 +26,13 @@ pub(super) struct PageTools {
 
 impl Default for PageTools {
     fn default() -> Self {
-        Self { open: false, tab: 0, scope: 0, from: 1, to: 1, parity: 0, copies: 2, collate: true, dest: 0, after: 1, angle: 0, seq: 0 }
+        Self { clip: None, open: false, tab: 0, scope: 0, from: 1, to: 1, parity: 0, copies: 2, collate: true, dest: 0, after: 1, angle: 0, seq: 0 }
+    }
+}
+
+impl PageTools {
+    pub(super) fn can_paste(&self) -> bool {
+        self.clip.is_some()
     }
 }
 
@@ -34,19 +46,157 @@ impl App {
     }
 
     fn pages_apply(&mut self, op: Op) {
+        // putar tidak menggeser nomor halaman, jadi editan Manual tetap
+        self.pages_commit(matches!(op, Op::Rotate { .. }), |input, output| crate::pages::apply(input, output, op));
+    }
+
+    /// Menu klik kanan di filmstrip
+    pub(super) fn page_menu(&self, ui: &mut egui::Ui, action: &mut Option<PageAction>) {
+        let (_, bg, _, _, _, accent) = THEMES[self.theme];
+        let colors = (rgb(accent), rgb(if self.theme == 0 { 0xffffff } else { bg }));
+        highlight(ui, colors);
+        let item = |ui: &mut egui::Ui, name: &str, keys: &str, value: PageAction, action: &mut Option<PageAction>| {
+            if ui.add(egui::Button::new(name).shortcut_text(keys)).clicked() {
+                *action = Some(value);
+                ui.close_menu();
+            }
+        };
+        ui.label(format!("{}: {}", self.t("Dipilih", "Selected"), self.sel.len()));
+        ui.separator();
+        ui.menu_button(self.t("Sisipkan halaman", "Insert pages"), |ui| {
+            highlight(ui, colors);
+            item(ui, self.t("Dari file...", "From file..."), "", PageAction::InsertFile, action);
+            item(ui, self.t("Halaman kosong", "A blank page"), "", PageAction::InsertBlank, action);
+        });
+        item(ui, self.t("Ekstrak halaman...", "Extract pages..."), "", PageAction::Extract, action);
+        item(ui, self.t("Ganti halaman...", "Replace pages..."), "", PageAction::Replace, action);
+        item(ui, self.t("Hapus halaman", "Delete pages"), "", PageAction::Delete, action);
+        ui.separator();
+        ui.add_enabled(false, egui::Button::new(self.t("Crop halaman (nanti)", "Crop pages (soon)")));
+        ui.menu_button(self.t("Putar halaman", "Rotate pages"), |ui| {
+            highlight(ui, colors);
+            for (name, degrees) in [("90° CW", 90), ("180°", 180), ("90° CCW", 270)] {
+                item(ui, name, "", PageAction::Rotate(degrees), action);
+            }
+        });
+        ui.separator();
+        item(ui, "Cut", "Ctrl+X", PageAction::Cut, action);
+        item(ui, "Copy", "Ctrl+C", PageAction::Copy, action);
+        if self.pt.clip.is_some() {
+            item(ui, "Paste", "Ctrl+V", PageAction::Paste, action);
+        } else {
+            ui.add_enabled(false, egui::Button::new("Paste").shortcut_text("Ctrl+V"));
+        }
+        if self.edited_from.is_some() {
+            ui.separator();
+            item(ui, self.t("Balik ke file asli", "Revert"), "", PageAction::Revert, action);
+        }
+    }
+
+    pub(super) fn page_action(&mut self, ctx: &egui::Context, action: PageAction) {
+        if self.input.is_none() {
+            return;
+        }
+        let total = self.page_sizes.len();
+        let mut selected = self.sel.clone();
+        if selected.is_empty() {
+            selected.insert(self.sheet.min(total.saturating_sub(1)));
+        }
+        let (Some(&first), Some(&last)) = (selected.first(), selected.last()) else { return };
+        match action {
+            PageAction::Delete => self.pages_selected(&selected, None),
+            PageAction::Rotate(degrees) => self.pages_selected(&selected, Some(degrees)),
+            PageAction::Revert => self.pages_revert(),
+            PageAction::InsertFile => {
+                if let Some(path) = pick_pages() {
+                    self.pages_splice(Default::default(), last + 1, path);
+                }
+            }
+            PageAction::Replace => {
+                if let Some(path) = pick_pages() {
+                    self.pages_splice(selected, first, path);
+                }
+            }
+            PageAction::InsertBlank => {
+                // seukuran halaman yang diklik
+                let Some(&(w, h)) = self.page_sizes.get(last) else { return };
+                let path = temp_dir().join("kosong.pdf");
+                match std::fs::create_dir_all(temp_dir()).map_err(|e| e.to_string())
+                    .and_then(|_| crate::pages::blank(&path.to_string_lossy(), w, h).map_err(|e| e.to_string()))
+                {
+                    Ok(()) => self.pages_splice(Default::default(), last + 1, path),
+                    Err(e) => self.status = e,
+                }
+            }
+            PageAction::Paste => {
+                if let Some(path) = self.pt.clip.clone() {
+                    self.pages_splice(Default::default(), last + 1, path);
+                }
+            }
+            PageAction::Extract => {
+                let dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("ekstrak.pdf");
+                if let Some(output) = dialog.save_file() {
+                    self.status = if self.original_input() == Some(&output) || self.input.as_ref() == Some(&output) {
+                        self.t("Nama harus beda dengan file asal", "Use a different file name").into()
+                    } else {
+                        match self.pages_write(&selected, &output) {
+                            Ok(()) => format!("OK: {}", output.display()),
+                            Err(e) => e,
+                        }
+                    };
+                }
+            }
+            PageAction::Copy | PageAction::Cut => {
+                self.pt.seq += 1;
+                let path = temp_dir().join(format!("salin-{}.pdf", self.pt.seq));
+                if let Err(e) = self.pages_write(&selected, &path) {
+                    self.status = e;
+                    return;
+                }
+                self.pt.clip = Some(path);
+                // isi clipboard sistem, supaya Ctrl+V diteruskan ke aplikasi
+                ctx.output_mut(|o| o.copied_text = format!("{} halaman", selected.len()));
+                if matches!(action, PageAction::Cut) {
+                    self.pages_selected(&selected, None);
+                } else {
+                    self.status = format!("Copy: {} {}", selected.len(), self.t("halaman", "pages"));
+                }
+            }
+        }
+    }
+
+    /// Simpan halaman yang dipilih saja ke `output`
+    fn pages_write(&self, selected: &std::collections::BTreeSet<usize>, output: &std::path::Path) -> Result<(), String> {
+        let Some(input) = &self.input else { return Ok(()) };
+        std::fs::create_dir_all(temp_dir()).map_err(|e| e.to_string())?;
+        let others = (0..self.page_sizes.len()).filter(|i| !selected.contains(i)).collect();
+        crate::pages::apply_list(&input.to_string_lossy(), &output.to_string_lossy(), &others, None)
+            .map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    fn pages_selected(&mut self, selected: &std::collections::BTreeSet<usize>, degrees: Option<i64>) {
+        self.pages_commit(degrees.is_some(), |input, output| {
+            crate::pages::apply_list(input, output, selected, degrees)
+        });
+    }
+
+    fn pages_splice(&mut self, remove: std::collections::BTreeSet<usize>, at: usize, source: PathBuf) {
+        self.pages_commit(false, |input, output| {
+            let (other, _) = crate::open_doc(&source.to_string_lossy())?;
+            crate::pages::splice(input, output, &remove, at, other)
+        });
+    }
+
+    fn pages_commit(&mut self, keep_edits: bool, run: impl FnOnce(&str, &str) -> crate::Res<usize>) {
         let (Some(input), Some(original)) = (self.input.clone(), self.original_input().cloned()) else { return };
         self.pt.seq += 1;
         let output = temp_dir().join(format!("halaman-{}.pdf", self.pt.seq));
         let result = std::fs::create_dir_all(temp_dir())
             .map_err(|e| e.to_string())
-            .and_then(|_| {
-                crate::pages::apply(&input.to_string_lossy(), &output.to_string_lossy(), op)
-                    .map_err(|e| e.to_string())
-            });
+            .and_then(|_| run(&input.to_string_lossy(), &output.to_string_lossy()).map_err(|e| e.to_string()));
         match result {
             Ok(total) => {
-                // putar tidak menggeser nomor halaman, jadi editan Manual tetap
-                if !matches!(op, Op::Rotate { .. }) {
+                if !keep_edits {
                     self.manual_clear();
                 }
                 self.load_file(output);
@@ -189,6 +339,18 @@ impl App {
             ui.label(egui::RichText::new(&self.status).size(12.0).color(ct.note));
         }
     }
+}
+
+fn highlight(ui: &mut egui::Ui, (fill, text): (Color32, Color32)) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+        state.weak_bg_fill = fill;
+        state.fg_stroke.color = text;
+    }
+}
+
+fn pick_pages() -> Option<PathBuf> {
+    rfd::FileDialog::new().add_filter("PDF / gambar", &["pdf", "png", "jpg", "jpeg"]).pick_file()
 }
 
 fn ui_drag(value: &mut usize, min: usize, max: usize) -> egui::DragValue<'_> {

@@ -1,7 +1,8 @@
 //! Page tools: gandakan, pindah, hapus, dan putar halaman PDF
 
 use crate::{inherited, Res};
-use lopdf::{Document, Object, ObjectId};
+use lopdf::{dictionary, Document, Object, ObjectId};
+use std::collections::BTreeSet;
 
 /// Rentang halaman (mulai dari 1). `parity`: 0 semua, 1 ganjil, 2 genap.
 #[derive(Clone, Copy, Debug)]
@@ -91,9 +92,28 @@ pub fn sequence(op: Op, count: usize) -> Result<Vec<(usize, i64)>, &'static str>
 
 /// Tulis PDF baru hasil operasi; mengembalikan jumlah halamannya
 pub fn apply(input: &str, output: &str, op: Op) -> Res<usize> {
+    rebuild(input, output, |count| sequence(op, count))
+}
+
+/// Halaman terpilih (mulai 0) diputar, atau dihapus kalau `degrees` kosong
+pub fn apply_list(input: &str, output: &str, selected: &BTreeSet<usize>, degrees: Option<i64>) -> Res<usize> {
+    rebuild(input, output, |count| {
+        let out: Vec<(usize, i64)> = (0..count)
+            .filter(|i| degrees.is_some() || !selected.contains(i))
+            .map(|i| (i, degrees.filter(|_| selected.contains(&i)).unwrap_or(0)))
+            .collect();
+        if out.is_empty() {
+            return Err("Tidak boleh menghapus semua halaman");
+        }
+        Ok(out)
+    })
+}
+
+fn rebuild(input: &str, output: &str,
+    plan: impl FnOnce(usize) -> Result<Vec<(usize, i64)>, &'static str>) -> Res<usize> {
     let mut doc = Document::load(input)?;
     let old: Vec<ObjectId> = doc.get_pages().into_values().collect();
-    let order = sequence(op, old.len())?;
+    let order = plan(old.len())?;
     let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
 
     // pohon halaman diratakan, jadi warisan dari induk disalin ke tiap halaman dulu
@@ -136,6 +156,62 @@ pub fn apply(input: &str, output: &str, op: Op) -> Res<usize> {
     Ok(total)
 }
 
+/// Tulis PDF halaman kosong seukuran `w` x `h` pt
+pub fn blank(output: &str, w: f32, h: f32) -> Res<()> {
+    let mut doc = Document::with_version("1.5");
+    let root = doc.new_object_id();
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => root, "MediaBox" => vec![0.into(), 0.into(), w.into(), h.into()],
+    });
+    doc.objects.insert(root, Object::Dictionary(dictionary! {
+        "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+    }));
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+    doc.trailer.set("Root", catalog);
+    doc.save(output)?;
+    Ok(())
+}
+
+/// Salin warisan induk ke tiap halaman supaya halamannya bisa dipindah pohon
+fn flatten(doc: &mut Document) -> Res<Vec<ObjectId>> {
+    let ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    for &id in &ids {
+        let mut dict = doc.get_dictionary(id)?.clone();
+        for key in ["Resources", "MediaBox", "CropBox", "Rotate"] {
+            if let Some(value) = inherited(doc, id, key.as_bytes()) {
+                dict.set(key, value);
+            }
+        }
+        doc.objects.insert(id, Object::Dictionary(dict));
+    }
+    Ok(ids)
+}
+
+/// Buang halaman `remove` (mulai 0) lalu sisipkan semua halaman `other` sebelum indeks `at`
+pub fn splice(input: &str, output: &str, remove: &BTreeSet<usize>, at: usize, mut other: Document) -> Res<usize> {
+    let mut doc = Document::load(input)?;
+    let old = flatten(&mut doc)?;
+    let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
+    other.renumber_objects_with(doc.max_id + 1);
+    let added = flatten(&mut other)?;
+    doc.max_id = other.max_id;
+    doc.objects.extend(other.objects);
+
+    let at = at.min(old.len());
+    let keep = |from: usize, to: usize| (from..to).filter(|i| !remove.contains(i)).map(|i| old[i]).collect::<Vec<_>>();
+    let order = [keep(0, at), added, keep(at, old.len())].concat();
+    for &id in &order {
+        doc.get_object_mut(id)?.as_dict_mut()?.set("Parent", root);
+    }
+    let total = order.len();
+    let tree = doc.get_object_mut(root)?.as_dict_mut()?;
+    tree.set("Kids", order.into_iter().map(Object::Reference).collect::<Vec<_>>());
+    tree.set("Count", total as i64);
+    doc.prune_objects();
+    doc.save(output)?;
+    Ok(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +229,24 @@ mod tests {
         let r = range(2, 3, 0);
         assert_eq!(pages(Op::Duplicate { range: r, copies: 2, collate: true }, 4), [1, 2, 3, 2, 3, 4]);
         assert_eq!(pages(Op::Duplicate { range: r, copies: 2, collate: false }, 4), [1, 2, 2, 3, 3, 4]);
+    }
+
+    #[test]
+    fn sisip_dan_ganti_halaman() {
+        let file = |name: &str| {
+            std::env::temp_dir().join(format!("qi-splice-{name}-{}.pdf", std::process::id()))
+                .to_string_lossy().into_owned()
+        };
+        let (a, b) = (file("a"), file("b"));
+        blank(&a, 100.0, 200.0).unwrap();
+        let other = || {
+            blank(&b, 50.0, 50.0).unwrap();
+            Document::load(&b).unwrap()
+        };
+        assert_eq!(splice(&a, &a, &BTreeSet::new(), 1, other()).unwrap(), 2);
+        assert_eq!(splice(&a, &a, &BTreeSet::from([0]), 0, other()).unwrap(), 2);
+        assert_eq!(Document::load(&a).unwrap().get_pages().len(), 2);
+        let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
     }
 
     #[test]

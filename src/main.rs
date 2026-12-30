@@ -520,6 +520,43 @@ fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: 
     write(doc, sheets, p.w * MM, p.h * MM, output)
 }
 
+/// Lebihan di tiap sisi (mm) untuk mode tanpa susunan: ruang bleed dan tanda potong
+fn single_pad(o: Opts) -> f32 {
+    o.bleed.max(if o.marks { o.mark_off + o.mark_len } else { 0.0 })
+}
+
+/// Ukuran jadi (pt): pilihan sendiri kalau diisi, kalau tidak ikut file
+fn single_trim(w: f32, h: f32, o: Opts) -> (f32, f32) {
+    if o.item_w > 0.0 && o.item_h > 0.0 { (o.item_w * MM, o.item_h * MM) } else { trim_from_pt(w, h, o) }
+}
+
+/// Tanpa imposisi: tiap halaman jadi satu lembar seukuran jadi + lebihan
+fn single(input: &str, output: &str, o: Opts) -> Res<()> {
+    let (doc, pages) = load(input)?;
+    let pad = single_pad(o);
+    let sheets: Vec<Sheet> = pages.iter().map(|&page| {
+        let (tw, th) = single_trim(page.w, page.h, o);
+        let (tw, th) = (tw / MM, th / MM);
+        let (w, h, b) = (tw + 2.0 * pad, th + 2.0 * pad, o.bleed);
+        let slot = layout::Slot {
+            page: Some(0), trim: [pad, pad, tw, th],
+            clip: [pad - b, pad - b, pad + tw + b, pad + th + b], flip: false, creep: 0.0,
+        };
+        let mut s = Sheet::default();
+        s.size = Some((w * MM, h * MM));
+        s.place(page, slot.trim.map(|v| v * MM), slot.clip.map(|v| v * MM), false,
+            [o.shift_x * MM, o.shift_y * MM], false, o, None);
+        if o.marks {
+            for l in layout::marks(std::slice::from_ref(&slot), (w, h), b, o.mark_off, o.mark_len) {
+                s.line(l, o.mark_w);
+            }
+        }
+        s
+    }).collect();
+    let (w, h) = sheets.first().and_then(|s| s.size).ok_or("PDF tidak punya halaman")?;
+    write(doc, sheets, w, h, output)
+}
+
 /// Ganti daftar halaman lama dengan lembar hasil imposisi
 fn write(mut doc: Document, sheets: Vec<Sheet>, w: f32, h: f32, path: &str) -> Res<()> {
     let root = doc.new_object_id();
@@ -742,5 +779,13 @@ mod tests {
         assert!(text.contains("0 -1 1 0 ")); // putar 90 searah jarum jam
         assert_eq!(text.matches(" Do Q").count(), 1);
         let _ = (std::fs::remove_file(input), std::fs::remove_file(output));
+    }
+
+    #[test]
+    fn tanpa_susunan_tambah_lebihan() {
+        let Mode::Nup { o, .. } = Cli::parse_from(["imposisi", "nup", "a.pdf", "b.pdf", "--bleed", "3", "--mirror"]).mode
+        else { panic!("mode harus Nup") };
+        assert_eq!(single_pad(Opts { marks: false, ..o }), 3.0);
+        assert_eq!(single_trim(100.0, 200.0, o), (100.0, 200.0));
     }
 }

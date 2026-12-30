@@ -42,15 +42,33 @@ impl App {
         Ok(p)
     }
 
-    /// Susunan semu mode netral: tiap "lembar" = satu halaman seukuran aslinya
+    /// Setelan untuk mode netral: semua halaman, tanda potong punya saklar sendiri
+    pub(super) fn single_opts(&self) -> Opts {
+        let mut o = self.job();
+        (o.marks, o.from, o.to, o.part) = (self.neutral_marks, 1, 0, 0);
+        o
+    }
+
+    /// Ukuran asli dan ukuran jadi (mm) satu halaman
+    pub(super) fn page_mm(&self, i: usize) -> Option<((f32, f32), (f32, f32))> {
+        let &(w, h) = self.page_sizes.get(i)?;
+        let (tw, th) = crate::single_trim(w, h, self.single_opts());
+        Some(((w / crate::MM, h / crate::MM), (tw / crate::MM, th / crate::MM)))
+    }
+
+    /// Susunan semu mode netral: tiap "lembar" = satu halaman
     fn single_plan(&self) -> layout::Plan {
-        let size = |i: usize| self.page_sizes.get(i).map(|&(w, h)| (w / crate::MM, h / crate::MM));
         let has_file = self.input.is_some();
         let total = if has_file { self.page_sizes.len().max(1) } else { 1 };
-        let (w, h) = size(self.sheet.min(total - 1)).filter(|_| has_file).unwrap_or((210.0, 297.0));
+        let o = self.single_opts();
+        let pad = if has_file { crate::single_pad(o) } else { 0.0 };
+        let (tw, th) = self.page_mm(self.sheet.min(total - 1)).filter(|_| has_file)
+            .map_or((210.0, 297.0), |(_, trim)| trim);
+        let (w, h, b) = (tw + 2.0 * pad, th + 2.0 * pad, o.bleed.min(pad));
         let sheets = (0..total)
             .map(|i| vec![layout::Slot {
-                page: has_file.then_some(i), trim: [0.0, 0.0, w, h], clip: [0.0, 0.0, w, h], flip: false, creep: 0.0,
+                page: has_file.then_some(i), trim: [pad, pad, tw, th],
+                clip: [pad - b, pad - b, pad + tw + b, pad + th + b], flip: false, creep: 0.0,
             }])
             .collect();
         layout::Plan { w, h, cols: 1, rows: 1, scale: 1.0, rot: false, sheets }
