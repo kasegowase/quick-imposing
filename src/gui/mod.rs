@@ -14,6 +14,7 @@ mod forms;
 mod config;
 mod render;
 mod manual;
+mod pages;
 
 use theme::*;
 use draw::*;
@@ -35,6 +36,8 @@ struct App {
     src: (f32, f32),
     pages: usize,
     kind: Kind,
+    film_open: bool, // filmstrip disembunyikan sampai tombol di tepi kanan diklik
+    neutral: bool, // belum pilih mode: tampil satu halaman apa adanya
     manual_on: bool, // mode Manual menumpang di atas `kind`
     manual: crate::manual::ManualState,
     manual_per: usize, // mata per lembar saat diedit
@@ -81,6 +84,8 @@ struct App {
     stamp_page: usize,
     stamp: Option<(PathBuf, Stick, usize, egui::TextureHandle)>,
     numbered_from: Option<PathBuf>, // file asli sebelum diberi nomor
+    edited_from: Option<PathBuf>, // file asli sebelum diubah Page tools
+    pt: pages::PageTools,
     thumb_width: f32,
     thumbs: HashMap<usize, Option<egui::TextureHandle>>,
     thumb_busy: bool,
@@ -120,7 +125,7 @@ impl App {
         let (stamp_tx, stamp_rx) = channel();
         Self {
             version: 0, cache: HashMap::new(), pending: None, tx, rx,
-            input: None, src: (148.0, 210.0), pages: 16, kind: Kind::Nup, manual_on: false, manual: Default::default(), manual_per: 0, manual_pos: None,
+            input: None, src: (148.0, 210.0), pages: 16, kind: Kind::Nup, film_open: false, neutral: true, manual_on: false, manual: Default::default(), manual_per: 0, manual_pos: None,
             custom_paper: true, custom_item: false, cols: 2, rows: 2, auto_grid: true, gap: 4.0,
             saddle_gap: 0.0, section: 16, numbers: false, scroll: 0.0, pzoom: 1.0,
             zoom: saved.split_whitespace().nth(2).and_then(|z| z.parse().ok()).unwrap_or(1.3),
@@ -133,7 +138,7 @@ impl App {
             status: String::new(), dirty: false, ready: false, sheet: 0, both: true, logos: logos(), file_pages: 0, spine: 3.0, qty: 100, waste: 5.0, preset_name: String::new(), presets: list_presets(),
             confirm_delete: None, tools: false, sizes: [load_sizes("kertas"), load_sizes("jadi")], size_names: Default::default(), updater: crate::update::Updater::new(update_off()), tile_open: false, tile: (0.0, 10.0, 5.0), stick: Stick::default(), number_open: false, number_tab: 0, sheet_on: false,
             sheet_stick: Stick { anchor: 3, x: 3.0, y: 3.0, size: 8.0, digits: 2, ..Stick::default() },
-            stamp_page: 1, stamp: None, numbered_from: None,
+            stamp_page: 1, stamp: None, numbered_from: None, edited_from: None, pt: Default::default(),
             thumb_width: std::fs::read_to_string(thumb_file()).ok().and_then(|w| w.trim().parse().ok()).unwrap_or(150.0),
             thumbs: HashMap::new(), thumb_busy: false, thumb_tx, thumb_rx, menu: false, preset_open: false, settings_open: false, menu_anchor: Rect::NOTHING, link: true, focus: None, margins: [0.0; 4],
             page_sizes: Vec::new(), bleed_status: String::new(), gen_busy: false, gen_tx, gen_rx,
@@ -172,6 +177,9 @@ impl App {
 
     /// Hasilnya bolak-balik?
     fn two_sided(&self) -> bool {
+        if self.neutral {
+            return false;
+        }
         let o = self.job();
         if self.folded() { !(o.part == 2 && o.cover_single) } else { o.duplex }
     }
@@ -260,6 +268,7 @@ impl App {
         let Ok(text) = std::fs::read_to_string(preset_dir().join(format!("{name}.preset"))) else { return false };
         if let Some(kind) = value(&text, "kind").and_then(|v| v.parse::<usize>().ok()) {
             self.kind = KINDS[kind.min(4)];
+            self.neutral = false;
         }
         let (floats, ints, flags) = self.fields();
         for (key, v) in floats {
@@ -284,6 +293,13 @@ impl App {
 
     /// Alat: hitungan bahan
     fn estimate(&mut self, ui: &mut egui::Ui, ct: CardTheme) {
+        if self.neutral {
+            let msg = self.t("Pilih mode dulu", "Choose a mode first");
+            res_box(ui, ct, |ui| {
+                ui.label(egui::RichText::new(msg).size(13.5).color(ct.tx));
+            });
+            return;
+        }
         let repeat = self.kind == Kind::Repeat;
         let calc = self.sheet_plan().ok().map(|p| {
             let per = p.sheets[0].len();
@@ -485,6 +501,10 @@ impl App {
                     card_input_style(ui, ct);
                     changed = card_checkbox(ui, ct, &mut self.sheet_on, label).changed();
                     if self.sheet_on {
+                        if self.neutral {
+                            ui.label(egui::RichText::new(self.t("Baru kelihatan setelah pilih mode.", "Shows once a mode is chosen."))
+                                .size(12.0).color(ct.note));
+                        }
                         ui.label(egui::RichText::new(hint).size(12.0).color(ct.note));
                         let before = self.sheet_stick.clone();
                         stick_form(ui, &mut self.sheet_stick, self.en, ct);
@@ -618,7 +638,7 @@ impl App {
         if do_export {
             let dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("bernomor.pdf");
             if let Some(output) = dialog.save_file() {
-                self.status = if output == source || output == input {
+                self.status = if output == source || output == input || self.original_input() == Some(&output) {
                     diff_name.into()
                 } else {
                     match stick::export(&source.to_string_lossy(), &output.to_string_lossy(), &self.stick, None) {
@@ -632,7 +652,7 @@ impl App {
 
     /// Nomor urut per potongan, khusus Step & Repeat
     fn ticket_tab(&mut self, ui: &mut egui::Ui, ct: CardTheme) {
-        if self.kind != Kind::Repeat {
+        if self.neutral || self.kind != Kind::Repeat {
             let title = self.t("Tiket / nota", "Tickets");
             let msg = self.t("Khusus mode Step & Repeat.", "Step & Repeat mode only.");
             let btn = self.t("Pindah ke Step & Repeat", "Switch to Step & Repeat");
@@ -646,6 +666,7 @@ impl App {
             });
             if switch {
                 self.kind = Kind::Repeat;
+                self.neutral = false;
                 self.sheet = 0;
                 self.dirty = true;
             }
@@ -742,9 +763,9 @@ impl App {
         }
     }
 
-    /// File asli sebelum diberi nomor lewat tab Halaman (kalau ada)
+    /// File asli sebelum diubah Page tools atau diberi nomor (kalau ada)
     fn original_input(&self) -> Option<&PathBuf> {
-        self.numbered_from.as_ref().or(self.input.as_ref())
+        self.edited_from.as_ref().or(self.numbered_from.as_ref()).or(self.input.as_ref())
     }
 
     /// Kembali ke keadaan tanpa file
@@ -754,6 +775,8 @@ impl App {
         }
         self.input = None;
         self.numbered_from = None;
+        self.edited_from = None;
+        self.neutral = true;
         self.page_sizes.clear();
         self.bleed_status.clear();
         self.reset_stamp();
@@ -887,6 +910,10 @@ impl App {
                         self.number_open = true;
                         self.menu = false;
                     }
+                    if menu_row(ui, "", "Page tools...", None) {
+                        self.pt.open = true;
+                        self.menu = false;
+                    }
                     if menu_row(ui, "", "Tile poster...", None) {
                         self.tile_open = true;
                         self.menu = false;
@@ -924,7 +951,7 @@ impl App {
     }
 
     fn pair(&self) -> bool {
-        self.both
+        !self.neutral && self.both
     }
 
     /// Resolusi preview, tinggi hanya saat di-zoom
@@ -947,7 +974,7 @@ impl App {
         };
         let area = ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(p.w, p.h) * k)).rect;
         self.manual_click(ui, p, index, area, k);
-        if !self.numbers {
+        if !self.numbers || self.neutral {
             return;
         }
         let mirrored = self.sheet_edits().is_some_and(|e| e.mirrored(index));
@@ -1121,11 +1148,23 @@ impl App {
         let edits = self.sheet_edits().cloned();
         let (tx, ctx) = (self.gen_tx.clone(), ctx.clone());
         self.gen_busy = true;
+        let neutral = self.neutral;
+        let source = self.input.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         std::thread::spawn(move || {
             let _t = Timer("proses imposisi", std::time::Instant::now());
             let result = std::fs::create_dir_all(temp_dir())
                 .map_err(|e| e.to_string())
-                .and_then(|_| run(mode, sheet_stick.as_ref(), edits.as_ref()).map_err(|e| e.to_string()))
+                .and_then(|_| {
+                    let made = if neutral {
+                        crate::open_doc(&source).and_then(|(mut doc, _)| {
+                            doc.save(&pdf_path)?;
+                            Ok(())
+                        })
+                    } else {
+                        run(mode, sheet_stick.as_ref(), edits.as_ref())
+                    };
+                    made.map_err(|e| e.to_string())
+                })
                 .map(|()| pdf_path.clone());
             if result.is_err() {
                 let _ = std::fs::remove_file(&pdf_path);
@@ -1178,6 +1217,9 @@ impl App {
         let edge = Color32::from_rgb(182, 187, 196);
         let ink = Color32::from_rgb(110, 117, 129);
         painter.rect_filled(area.rect, 0.0, Color32::WHITE);
+        if self.neutral {
+            return;
+        }
         let slots = &p.sheets[index];
         let edits = self.sheet_edits();
         let flipped = edits.is_some_and(|e| e.mirrored(index));
@@ -1247,6 +1289,7 @@ impl eframe::App for App {
         let (_, bg, _, _, _, accent) = THEMES[self.theme];
         let on = rgb(if self.theme == 0 { 0xffffff } else { bg });
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) {
+            self.edited_from = None;
             if self.input.is_some() {
                 self.manual_clear();
             }
@@ -1304,6 +1347,7 @@ impl eframe::App for App {
                 .fill(rgb(accent));
             if ui.add(add).clicked() {
                 if let Some(f) = rfd::FileDialog::new().add_filter("PDF / JPG / PNG", &["pdf", "jpg", "jpeg", "png"]).pick_file() {
+                    self.edited_from = None;
                     if self.input.is_some() {
                         self.manual_clear();
                     }
@@ -1315,10 +1359,16 @@ impl eframe::App for App {
                     self.close_file();
                 }
                 if ui.button(self.t("Muat ulang", "Reload")).clicked() {
+                    // muat ulang = baca file asli lagi, hasil Page tools dibuang
+                    if self.edited_from.take().is_some() {
+                        self.manual_clear();
+                    }
                     self.load_file(path.clone());
                 }
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let label = if self.numbered_from.is_some() {
+                let label = if self.edited_from.is_some() {
+                    format!("{name} ({})", self.t("halaman diubah", "pages edited"))
+                } else if self.numbered_from.is_some() {
                     format!("{name} ({})", self.t("bernomor", "numbered"))
                 } else {
                     name
@@ -1336,7 +1386,28 @@ impl eframe::App for App {
         let total0 = p0.as_ref().map_or(1, |p| p.sheets.len());
         self.sheet = self.sheet.min(total0 - 1);
         if let Ok(p) = &p0 {
-            self.filmstrip(ctx, p, total0);
+            if self.film_open {
+                self.filmstrip(ctx, p, total0);
+            }
+            // tab kecil mengambang di tengah tepi kanan, tidak memakan ruang preview
+            let free = ctx.available_rect();
+            egui::Area::new(egui::Id::new("film_toggle"))
+                .fixed_pos(pos2(free.right() - 12.0, free.center().y - 22.0))
+                .show(ctx, |ui| {
+                    let (icon, hint) = if self.film_open {
+                        ("⏵", self.t("Sembunyikan daftar halaman", "Hide thumbnails"))
+                    } else {
+                        ("⏴", self.t("Tampilkan daftar halaman", "Show thumbnails"))
+                    };
+                    ui.spacing_mut().button_padding = vec2(0.0, 0.0);
+                    ui.spacing_mut().interact_size = vec2(0.0, 0.0);
+                    let tab = egui::Button::new(egui::RichText::new(icon).size(8.0))
+                        .min_size(vec2(12.0, 44.0))
+                        .rounding(egui::Rounding { nw: 6.0, sw: 6.0, ne: 0.0, se: 0.0 });
+                    if ui.add(tab).on_hover_text(hint).clicked() {
+                        self.film_open = !self.film_open;
+                    }
+                });
         }
 
         // Satu panel bawah gabungan agar kartu export (kiri) dan nav (tengah) selalu setinggi & sejajar persis
@@ -1378,7 +1449,7 @@ impl eframe::App for App {
             let left_content = left_ui.scope(|ui| {
                 let export = egui::Button::new(egui::RichText::new("Export PDF").strong().color(on)).fill(rgb(accent));
                 let size = vec2(ui.available_width(), if compact { 28.0 } else { 32.0 });
-                let ready = self.ready && !self.dirty && !self.gen_busy && self.ready_pdf.is_some();
+                let ready = !self.neutral && self.ready && !self.dirty && !self.gen_busy && self.ready_pdf.is_some();
                 if ui.add_enabled_ui(ready, |ui| ui.add_sized(size, export)).inner.clicked() {
                     self.export();
                 }
@@ -1386,6 +1457,8 @@ impl eframe::App for App {
                     self.t("Buka PDF dulu", "Open a PDF first").to_string()
                 } else if self.gen_busy {
                     self.t("Menyusun preview...", "Building preview...").to_string()
+                } else if self.neutral && self.status.is_empty() {
+                    self.t("Pilih mode dulu", "Choose a mode first").to_string()
                 } else {
                     self.status.clone()
                 };
@@ -1425,7 +1498,7 @@ impl eframe::App for App {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(pad);
                     let start = ui.cursor().left();
-                    let saddle = self.folded();
+                    let saddle = !self.neutral && self.folded();
                     if ui.button("|<").clicked() {
                         self.sheet = 0;
                     }
@@ -1433,7 +1506,8 @@ impl eframe::App for App {
                         self.sheet = self.sheet.saturating_sub(if self.pair() { 2 } else { 1 });
                     }
                     let (n, all) = if self.two_sided() { (self.sheet / 2 + 1, total0.div_ceil(2)) } else { (self.sheet + 1, total0) };
-                    let label = egui::Label::new(format!("{} {n} / {all}", self.t("Lembar", "Sheet")));
+                    let label = egui::Label::new(format!("{} {n} / {all}",
+                        if self.neutral { self.t("Halaman", "Page") } else { self.t("Lembar", "Sheet") }));
                     ui.add_sized([sheet_w, nav_h], label);
                     if ui.button(">").clicked() {
                         self.sheet = (self.sheet + if self.pair() { 2 } else { 1 }).min(total0 - 1);
@@ -1459,17 +1533,17 @@ impl eframe::App for App {
                     if ui.button(self.t("Pas", "Fit")).clicked() {
                         self.pzoom = 1.0;
                     }
-                    {
+                    if !self.neutral {
                         let label = self.t("Dua sisi", "Both sides");
                         ui.checkbox(&mut self.both, label);
                     }
-                    if self.input.is_some() {
+                    if self.input.is_some() && !self.neutral {
                         let label = self.t("Nomor halaman", "Page numbers");
                         ui.checkbox(&mut self.numbers, label);
                     }
                     self.bars[0] = ui.min_rect().right() - start;
                 });
-                if let Ok(p) = &p0 {
+                if let (false, Ok(p)) = (self.neutral, &p0) {
                     let mut info = format!("{} {} × {} · {} {:.1}%", self.t("Susunan", "Layout"), p.cols, p.rows,
                         self.t("Skala", "Scale"), p.scale * 100.0);
                     let blanks = (p.sheets.len() * p.sheets[0].len()).saturating_sub(self.chosen().len());
@@ -1516,17 +1590,23 @@ impl eframe::App for App {
                         (Kind::Perfect, "Perfect Bound"),
                         (Kind::Stack, "Cut & Stack"),
                     ];
-                    let current = if self.manual_on { "Manual" } else {
+                    let current = if self.neutral { self.t("Pilih mode", "Choose a mode") } else if self.manual_on { "Manual" } else {
                         modes.iter().find(|(k, _)| *k == self.kind).map_or("N-Up", |(_, name)| *name)
                     };
                     egui::ComboBox::from_id_salt("mode_combo")
                         .selected_text(current)
                         .width((ui.available_width() - if compact { 6.0 } else { 8.0 }).max(40.0))
                         .show_ui(ui, |ui| {
+                            let netral = self.t("Netral (tanpa susunan)", "None (single page)");
+                            if ui.selectable_label(self.neutral, netral).clicked() && !self.neutral {
+                                (self.neutral, self.manual_on, self.sheet) = (true, false, 0);
+                                changed = true;
+                            }
                             for (kind, name) in modes {
-                                let selected = !self.manual_on && self.kind == kind;
+                                let selected = !self.neutral && !self.manual_on && self.kind == kind;
                                 if ui.selectable_label(selected, name).clicked() && !selected {
                                     self.kind = kind;
+                                    self.neutral = false;
                                     self.manual_on = false;
                                     self.sheet = 0;
                                     changed = true;
@@ -1534,6 +1614,9 @@ impl eframe::App for App {
                             }
                             // susunan mode yang sedang aktif jadi titik awal
                             if ui.selectable_label(self.manual_on, "Manual").clicked() && !self.manual_on {
+                                if self.neutral {
+                                    (self.neutral, self.sheet) = (false, 0);
+                                }
                                 self.manual_on = true;
                                 changed = true;
                             }
@@ -1542,6 +1625,9 @@ impl eframe::App for App {
                         changed |= self.manual_controls(ui);
                     }
                 });
+                if self.neutral {
+                    return;
+                }
                 let saddle = self.folded();
                 card(ui, 2, self.t("Kertas & ukuran", "Paper & size"), "kertas", true, |ui| {
                     let title = self.t("Kertas cetak", "Print sheet");
@@ -1837,6 +1923,11 @@ impl eframe::App for App {
             self.number_window(ui, ct);
         });
         self.number_open = open;
+        let mut open = self.pt.open;
+        tool_window(ctx, "Page tools", Some("jendela_halaman"), WinIcon::Tile, ct, &mut open, 360.0, pos2(340.0, 90.0), true, |ui| {
+            self.pages_window(ui, ct);
+        });
+        self.pt.open = open;
         let mut open = self.preset_open;
         tool_window(ctx, "Preset", None, WinIcon::Preset, ct, &mut open, 330.0, corner_preset, false, |ui| {
             let changed = self.preset_menu(ui, ct);

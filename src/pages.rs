@@ -1,0 +1,172 @@
+//! Page tools: gandakan, pindah, hapus, dan putar halaman PDF
+
+use crate::{inherited, Res};
+use lopdf::{Document, Object, ObjectId};
+
+/// Rentang halaman (mulai dari 1). `parity`: 0 semua, 1 ganjil, 2 genap.
+#[derive(Clone, Copy, Debug)]
+pub struct Range {
+    pub from: usize,
+    pub to: usize,
+    pub parity: u8,
+}
+
+impl Range {
+    fn has(&self, page: usize) -> bool {
+        page >= self.from && page <= self.to && (self.parity == 0 || page % 2 == usize::from(self.parity % 2))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Op {
+    /// `copies` = jumlah akhir tiap halaman
+    Duplicate { range: Range, copies: usize, collate: bool },
+    /// `after` = 0 berarti sebelum halaman pertama
+    Move { from: usize, to: usize, after: usize },
+    Delete { range: Range },
+    /// derajat searah jarum jam
+    Rotate { range: Range, degrees: i64 },
+}
+
+/// Susunan halaman baru: (indeks halaman asal, tambahan putaran)
+pub fn sequence(op: Op, count: usize) -> Result<Vec<(usize, i64)>, &'static str> {
+    let (from, to) = match op {
+        Op::Move { from, to, .. } => (from, to),
+        Op::Duplicate { range, .. } | Op::Delete { range } | Op::Rotate { range, .. } => (range.from, range.to),
+    };
+    if from == 0 || from > to || to > count {
+        return Err("Rentang halaman tidak valid");
+    }
+    let all: Vec<(usize, i64)> = (0..count).map(|i| (i, 0)).collect();
+    let out = match op {
+        Op::Duplicate { range, copies, collate } => {
+            let picked: Vec<(usize, i64)> = all.iter().copied().filter(|p| range.has(p.0 + 1)).collect();
+            if picked.len().saturating_mul(copies) > 20_000 {
+                return Err("Hasilnya terlalu banyak halaman");
+            }
+            if collate {
+                // blok 1 2 3 diulang utuh, ditaruh di tempat rentang itu
+                let mut out = all[..from - 1].to_vec();
+                for n in 0..copies.max(1) {
+                    out.extend(all[from - 1..to].iter().filter(|p| n == 0 || range.has(p.0 + 1)));
+                }
+                out.extend_from_slice(&all[to..]);
+                out
+            } else {
+                all.iter()
+                    .flat_map(|&p| std::iter::repeat(p).take(if range.has(p.0 + 1) { copies.max(1) } else { 1 }))
+                    .collect()
+            }
+        }
+        Op::Move { after, .. } => {
+            if after > count || (after >= from && after < to) {
+                return Err("Tujuan ada di dalam halaman yang dipindah");
+            }
+            let moved = &all[from - 1..to];
+            let mut out = Vec::with_capacity(count);
+            if after == 0 {
+                out.extend_from_slice(moved);
+            }
+            for &p in &all {
+                let page = p.0 + 1;
+                if page < from || page > to {
+                    out.push(p);
+                }
+                if page == after {
+                    out.extend_from_slice(moved);
+                }
+            }
+            out
+        }
+        Op::Delete { range } => all.into_iter().filter(|p| !range.has(p.0 + 1)).collect(),
+        Op::Rotate { range, degrees } => all.into_iter()
+            .map(|(i, _)| (i, if range.has(i + 1) { degrees } else { 0 }))
+            .collect(),
+    };
+    if out.is_empty() {
+        return Err("Tidak boleh menghapus semua halaman");
+    }
+    Ok(out)
+}
+
+/// Tulis PDF baru hasil operasi; mengembalikan jumlah halamannya
+pub fn apply(input: &str, output: &str, op: Op) -> Res<usize> {
+    let mut doc = Document::load(input)?;
+    let old: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    let order = sequence(op, old.len())?;
+    let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
+
+    // pohon halaman diratakan, jadi warisan dari induk disalin ke tiap halaman dulu
+    let mut pages = Vec::with_capacity(old.len());
+    for &id in &old {
+        let mut dict = doc.get_dictionary(id)?.clone();
+        for key in ["Resources", "MediaBox", "CropBox", "Rotate"] {
+            if let Some(value) = inherited(&doc, id, key.as_bytes()) {
+                dict.set(key, value);
+            }
+        }
+        dict.set("Parent", root);
+        pages.push(dict);
+    }
+
+    let mut used = vec![false; old.len()];
+    let mut kids = Vec::with_capacity(order.len());
+    for &(i, extra) in &order {
+        let mut dict = pages[i].clone();
+        if extra != 0 {
+            let now = dict.get(b"Rotate").and_then(Object::as_i64).unwrap_or(0);
+            dict.set("Rotate", (now + extra).rem_euclid(360));
+        }
+        // salinan kedua dan seterusnya jadi objek halaman baru, isinya dipakai bersama
+        let id = if used[i] {
+            doc.add_object(dict)
+        } else {
+            used[i] = true;
+            doc.objects.insert(old[i], Object::Dictionary(dict));
+            old[i]
+        };
+        kids.push(Object::Reference(id));
+    }
+    let total = kids.len();
+    let tree = doc.get_object_mut(root)?.as_dict_mut()?;
+    tree.set("Kids", kids);
+    tree.set("Count", total as i64);
+    doc.prune_objects();
+    doc.save(output)?;
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pages(op: Op, count: usize) -> Vec<usize> {
+        sequence(op, count).unwrap().iter().map(|p| p.0 + 1).collect()
+    }
+
+    fn range(from: usize, to: usize, parity: u8) -> Range {
+        Range { from, to, parity }
+    }
+
+    #[test]
+    fn gandakan_collate_dan_tidak() {
+        let r = range(2, 3, 0);
+        assert_eq!(pages(Op::Duplicate { range: r, copies: 2, collate: true }, 4), [1, 2, 3, 2, 3, 4]);
+        assert_eq!(pages(Op::Duplicate { range: r, copies: 2, collate: false }, 4), [1, 2, 2, 3, 3, 4]);
+    }
+
+    #[test]
+    fn pindah_halaman() {
+        assert_eq!(pages(Op::Move { from: 3, to: 4, after: 0 }, 5), [3, 4, 1, 2, 5]);
+        assert_eq!(pages(Op::Move { from: 1, to: 2, after: 5 }, 5), [3, 4, 5, 1, 2]);
+        assert!(sequence(Op::Move { from: 2, to: 4, after: 3 }, 5).is_err());
+    }
+
+    #[test]
+    fn hapus_dan_putar_ganjil_genap() {
+        assert_eq!(pages(Op::Delete { range: range(1, 5, 1) }, 5), [2, 4]);
+        assert!(sequence(Op::Delete { range: range(1, 5, 0) }, 5).is_err());
+        let turned = sequence(Op::Rotate { range: range(1, 4, 2), degrees: 90 }, 4).unwrap();
+        assert_eq!(turned.iter().map(|p| p.1).collect::<Vec<_>>(), [0, 90, 0, 90]);
+    }
+}

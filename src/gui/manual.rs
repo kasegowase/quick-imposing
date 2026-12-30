@@ -8,7 +8,7 @@ impl App {
         plan(self.cfg(), self.chosen().len(), self.src)
     }
 
-    fn has_edits(&self) -> bool {
+    pub(super) fn has_edits(&self) -> bool {
         !self.manual.slots.is_empty() || self.manual.sheets != 0
     }
 
@@ -25,6 +25,9 @@ impl App {
 
     /// Susunan yang tampil: otomatis, ditambah editan Manual kalau aktif
     pub(super) fn sheet_plan(&self) -> Result<layout::Plan, &'static str> {
+        if self.neutral {
+            return Ok(self.single_plan());
+        }
         let mut p = self.base_plan()?;
         if !self.manual_on || self.manual_conflict(&p) {
             return Ok(p);
@@ -37,6 +40,20 @@ impl App {
             }
         }
         Ok(p)
+    }
+
+    /// Susunan semu mode netral: tiap "lembar" = satu halaman seukuran aslinya
+    fn single_plan(&self) -> layout::Plan {
+        let size = |i: usize| self.page_sizes.get(i).map(|&(w, h)| (w / crate::MM, h / crate::MM));
+        let has_file = self.input.is_some();
+        let total = if has_file { self.page_sizes.len().max(1) } else { 1 };
+        let (w, h) = size(self.sheet.min(total - 1)).filter(|_| has_file).unwrap_or((210.0, 297.0));
+        let sheets = (0..total)
+            .map(|i| vec![layout::Slot {
+                page: has_file.then_some(i), trim: [0.0, 0.0, w, h], clip: [0.0, 0.0, w, h], flip: false, creep: 0.0,
+            }])
+            .collect();
+        layout::Plan { w, h, cols: 1, rows: 1, scale: 1.0, rot: false, sheets }
     }
 
     /// Buang editan isi mata (dipakai saat ganti file)

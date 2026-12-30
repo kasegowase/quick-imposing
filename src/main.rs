@@ -10,6 +10,7 @@ mod stick;
 mod units;
 mod layout;
 mod manual;
+mod pages;
 mod update;
 use layout::{plan, Cfg, Kind};
 

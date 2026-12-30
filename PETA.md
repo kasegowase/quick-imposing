@@ -8,6 +8,7 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - stick.rs: nomor & teks / tile.rs: poster / images.rs: JPG, PNG
 - units.rs: mm/cm/inch / update.rs: update otomatis
 - manual.rs: mode Manual. Mesin (isi mata, putar, cermin) sudah disambung ke main.rs; menu klik ada di gui/manual.rs
+- pages.rs + gui/pages.rs: Page tools (gandakan, pindah, hapus, putar).
 
 ## src/gui/
 - mod.rs: struct App, semua method App, tampilan utama (update), start
@@ -25,6 +26,7 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - AI tidak bisa compile: pengguna yang menjalankan `cargo test`.
 
 ## Status
-- Versi 0.4.2. Tahap 1 pemecahan gui.rs lolos dan di-commit.
-- Mode Manual: mesin dan menu klik selesai ditulis. Menu klik belum di-compile.
+- Versi 0.5.0. Tahap 1 pemecahan gui.rs lolos dan di-commit.
+- Mode Manual: mesin dan menu klik selesai ditulis.
 - Berikutnya: tahap 2 (pecah mod.rs: menu, tools, preview, header, sidebar, footer), lalu rapikan tampilan.
+- Mode awal netral (field neutral di App): preview satu halaman sampai mode dipilih.
