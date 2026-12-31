@@ -372,10 +372,15 @@ pub(super) fn tool_window(
     open: &mut bool,
     width: f32,
     default_pos: egui::Pos2,
-    scroll: bool,
     body: impl FnOnce(&mut egui::Ui),
 ) {
     let mut win_open = *open;
+    // ukuran hasil tarikan pojok (lebar, tinggi isi); tanpa itu ukuran otomatis
+    let size_id = egui::Id::new(("ukuran_jendela", id.unwrap_or(title)));
+    let custom: Option<egui::Vec2> = ctx.data(|d| d.get_temp(size_id));
+    let screen = ctx.screen_rect().size();
+    let base = width;
+    let width = custom.map_or(base, |s| s.x.min(screen.x - 24.0).max(base * 0.8));
     let frame = egui::Frame::none()
         .fill(ct.pn)
         .stroke(Stroke::new(1.0_f32, ct.ln))
@@ -390,6 +395,7 @@ pub(super) fn tool_window(
         .collapsible(false)
         .resizable(false)
         .default_width(width)
+        .default_height(4000.0) // tanpa ini egui memotong isi di tinggi bawaannya
         .default_pos(default_pos);
     if let Some(id) = id {
         window = window.id(egui::Id::new(id));
@@ -426,11 +432,27 @@ pub(super) fn tool_window(
                     body(ui);
                 });
         };
-        if scroll {
-            egui::ScrollArea::vertical().max_height(max_h).show(ui, render_body);
-        } else {
-            render_body(ui);
+        let area = egui::ScrollArea::vertical().id_salt(size_id);
+        let area = match custom {
+            Some(s) => {
+                let h = s.y.min(max_h).max(30.0);
+                area.max_height(h).min_scrolled_height(h).auto_shrink([true, false])
+            }
+            None => area.max_height(max_h).min_scrolled_height(max_h),
+        };
+        // inner_rect dihitung sebelum menyusut, jadi dibatasi tinggi isi yang benar-benar tampil
+        // Jendela dikecilkan: isi dipotong di dalam bingkai, jangan sampai keluar
+        let old_clip = ui.clip_rect();
+        if let Some(s) = custom {
+            let bottom = ui.cursor().top() + s.y.min(max_h).max(30.0) - 6.0;
+            let mut clip = old_clip;
+            clip.max.y = clip.max.y.min(bottom);
+            ui.set_clip_rect(clip);
+            ui.visuals_mut().clip_rect_margin = 0.0;
         }
+        let out = area.show(ui, render_body);
+        ui.set_clip_rect(old_clip);
+        let shown = out.content_size.y.min(out.inner_rect.height());
         // Gradasi header, garis bawah, dan tombol × mengikuti lebar aktual jendela (tanpa garis putih atas)
         let real_w = ui.min_rect().width().max(head_rect.width()).max(width);
         let full_head = Rect::from_min_max(head_rect.min, pos2(head_rect.left() + real_w, head_rect.bottom()));
@@ -455,6 +477,23 @@ pub(super) fn tool_window(
         if close_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             *open = false;
         }
+        // Pegangan di pojok kanan bawah: tarik untuk ubah ukuran, klik dua kali kembali otomatis
+        let corner = pos2(full_head.right(), ui.min_rect().bottom());
+        let grip = ui.interact(Rect::from_min_max(corner - vec2(18.0, 18.0), corner), size_id.with("grip"), egui::Sense::click_and_drag());
+        for d in [5.0_f32, 9.0, 13.0] {
+            let line = [corner - vec2(d, 3.0), corner - vec2(3.0, d)];
+            ui.painter().line_segment(line, Stroke::new(1.0_f32, if grip.hovered() { ct.ac } else { ct.ln }));
+        }
+        if grip.dragged() {
+            let now = custom.map_or(vec2(width, shown), |s| vec2(width, s.y.min(max_h).max(30.0)));
+            // hitung di luar data_mut: drag_delta mengunci Context juga, kalau di dalam jadi macet
+            let size = now + grip.drag_delta();
+            ctx.data_mut(|data| data.insert_temp(size_id, size));
+        }
+        if grip.double_clicked() {
+            ctx.data_mut(|data| data.remove::<egui::Vec2>(size_id));
+        }
+        grip.on_hover_cursor(egui::CursorIcon::ResizeNwSe);
     });
     if !win_open {
         *open = false;

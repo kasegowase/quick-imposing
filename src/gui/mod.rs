@@ -91,8 +91,6 @@ struct App {
     number_tab: usize,
     sheet_on: bool,
     sheet_stick: Stick,
-    stamp_page: usize,
-    stamp: Option<(PathBuf, Stick, usize, egui::TextureHandle)>,
     numbered_from: Option<PathBuf>, // file asli sebelum diberi nomor
     edited_from: Option<PathBuf>, // file asli sebelum diubah Page tools
     pt: pages::PageTools,
@@ -117,10 +115,9 @@ struct App {
     stale_pdfs: Vec<PathBuf>,
     numbered_tmp: Option<PathBuf>,
     stamp_seq: u32,
-    stamp_busy: bool,
-    stamp_key: Option<(u32, PathBuf, Stick, usize)>,
-    stamp_tx: Sender<(u32, PathBuf, Stick, usize, Result<egui::ColorImage, String>)>,
-    stamp_rx: Receiver<(u32, PathBuf, Stick, usize, Result<egui::ColorImage, String>)>,
+    live_stick: Option<Stick>,    // nomor contoh yang sedang ditampilkan di preview
+    applied_stick: Option<Stick>, // setelan nomor yang sudah dipakai ke file
+    preview_sample: bool,         // PDF preview berisi nomor contoh, jangan diexport
     applied_theme: Option<usize>,
     footer_h: [f32; 2], // tinggi isi kartu export dan nav di footer gabungan
 }
@@ -132,7 +129,6 @@ impl App {
         let (tx, rx) = channel();
         let (thumb_tx, thumb_rx) = channel();
         let (gen_tx, gen_rx) = channel();
-        let (stamp_tx, stamp_rx) = channel();
         Self {
             version: 0, cache: HashMap::new(), pending: None, tx, rx,
             input: None, src: (148.0, 210.0), pages: 16, kind: Kind::Nup, film_open: false, neutral: true, alert: None, neutral_marks: false, sel: Default::default(), anchor: 0, manual_on: false, manual: Default::default(), manual_per: 0, manual_pos: None,
@@ -148,12 +144,12 @@ impl App {
             status: String::new(), dirty: false, ready: false, sheet: 0, both: true, logos: logos(), file_pages: 0, spine: 3.0, qty: 100, waste: 5.0, preset_name: String::new(), presets: list_presets(),
             confirm_delete: None, tools: false, sizes: [load_sizes("kertas"), load_sizes("jadi")], size_names: Default::default(), updater: crate::update::Updater::new(update_off()), tile_open: false, tile: (0.0, 10.0, 5.0), stick: Stick::default(), number_open: false, number_tab: 0, sheet_on: false,
             sheet_stick: Stick { anchor: 3, x: 3.0, y: 3.0, size: 8.0, digits: 2, ..Stick::default() },
-            stamp_page: 1, stamp: None, numbered_from: None, edited_from: None, pt: Default::default(),
+            numbered_from: None, edited_from: None, pt: Default::default(),
             thumb_width: std::fs::read_to_string(thumb_file()).ok().and_then(|w| w.trim().parse().ok()).unwrap_or(150.0),
             thumbs: HashMap::new(), thumb_busy: false, thumb_tx, thumb_rx, menu: false, preset_open: false, settings_open: false, menu_anchor: Rect::NOTHING, link: true, focus: None, margins: [0.0; 4],
             page_sizes: Vec::new(), bleed_status: String::new(), gen_busy: false, gen_tx, gen_rx,
             ready_pdf: None, stale_pdfs: Vec::new(), numbered_tmp: None,
-            stamp_seq: 0, stamp_busy: false, stamp_key: None, stamp_tx, stamp_rx,
+            stamp_seq: 0, live_stick: None, applied_stick: None, preview_sample: false,
             applied_theme: None,
             footer_h: [49.0, 51.0],
         }
@@ -202,12 +198,6 @@ impl App {
         }
     }
 
-    fn reset_stamp(&mut self) {
-        self.stamp = None;
-        self.stamp_key = None;
-        self.stamp_seq = self.stamp_seq.wrapping_add(1);
-    }
-
     /// Buka file dari awal (rentang halaman direset, isi file dibaca ulang)
     fn load_file(&mut self, path: PathBuf) {
         self.sel.clear();
@@ -224,7 +214,6 @@ impl App {
         self.numbered_from = None;
         self.page_sizes.clear();
         self.bleed_status.clear();
-        self.reset_stamp();
         self.preview_reset();
         self.open(path);
     }
@@ -320,11 +309,9 @@ impl App {
         self.neutral = true;
         self.page_sizes.clear();
         self.bleed_status.clear();
-        self.reset_stamp();
         self.preview_reset();
         self.pages = 16;
         self.file_pages = 0;
-        self.stamp_page = 1;
         self.src = (148.0, 210.0);
         (self.o.from, self.o.to) = (1, 0);
         self.sheet = 0;
@@ -387,9 +374,7 @@ impl App {
                 }
                 self.file_pages = count;
                 self.pages = count;
-                self.stamp_page = self.stamp_page.clamp(1, count.max(1));
-                self.reset_stamp();
-                self.input = Some(path);
+                        self.input = Some(path);
                 self.sheet = 0;
                 self.dirty = true;
                 self.status.clear();
@@ -397,8 +382,7 @@ impl App {
             Err(e) => {
                 self.pages = 16;
                 self.file_pages = 0;
-                self.stamp_page = 1;
-                self.src = (148.0, 210.0);
+                        self.src = (148.0, 210.0);
                 (self.o.from, self.o.to) = (1, 0);
                 self.sheet = 0;
                 self.dirty = false;
@@ -454,25 +438,9 @@ impl App {
             let texture = result.ok().map(|img| ctx.load_texture("thumb", img, Default::default()));
             self.thumbs.insert(index, texture);
         }
-        while let Ok((seq, file, settings, page, result)) = self.stamp_rx.try_recv() {
-            self.stamp_busy = false;
-            if seq != self.stamp_seq {
-                continue;
-            }
-            match result {
-                Ok(image) => {
-                    let texture = ctx.load_texture("stamp", image, Default::default());
-                    self.stamp = Some((file, settings, page, texture));
-                }
-                Err(e) => {
-                    self.status = e;
-                }
-            }
-        }
         if self.pending.is_none()
             && !self.thumb_busy
             && !self.gen_busy
-            && !self.stamp_busy
             && !self.stale_pdfs.is_empty()
         {
             for path in self.stale_pdfs.drain(..) {
@@ -564,6 +532,16 @@ impl eframe::App for App {
         changed |= self.sidebar(ctx, compact, opsi_w, opsi_pad_x);
 
         self.dirty |= changed;
+        // Tab Halaman terbuka = preview utama menampilkan contoh nomor
+        if !ctx.input(|i| i.pointer.any_down()) {
+            let applied = self.numbered_from.is_some() && self.applied_stick.as_ref() == Some(&self.stick);
+            let want = (self.number_open && self.number_tab == 0 && self.input.is_some() && !applied)
+                .then(|| self.stick.clone());
+            if want != self.live_stick {
+                self.live_stick = want;
+                self.dirty = true;
+            }
+        }
         if self.dirty && !self.gen_busy && !ctx.input(|i| i.pointer.any_down()) {
             self.dirty = false;
             if self.input.is_some() {

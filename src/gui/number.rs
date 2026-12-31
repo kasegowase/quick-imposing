@@ -40,7 +40,7 @@ impl App {
         }
     }
 
-    /// Nomor di halaman file, dengan preview di sebelah setting
+    /// Nomor di halaman file; contohnya tampil di preview utama
     pub(super) fn page_tab(&mut self, ui: &mut egui::Ui, ct: CardTheme) {
         let Some(input) = self.input.clone() else {
             let msg = self.t("Buka file dulu", "Open a file first");
@@ -51,67 +51,23 @@ impl App {
         };
         // selalu kerjakan file asli supaya revisi tidak menumpuk
         let source = self.numbered_from.clone().unwrap_or_else(|| input.clone());
-        let total = if self.numbered_from.is_some() { self.pages } else { self.file_pages };
-        let avail = ui.available_width();
-        let left_w = ((avail - 10.0) * 0.56).max(340.0);
-        let right_w = (avail - 10.0 - left_w).max(200.0);
         let form_title = self.t("Nomor & teks", "Numbers & text");
-        let prev_label = self.t("Preview halaman", "Preview page");
         let use_label = self.t("Pakai untuk disusun", "Use for imposing");
         let rem_label = self.t("Lepas nomor", "Remove numbers");
         let diff_name = self.t("Nama harus beda dengan file asal", "Use a different file name");
         let has_numbered = self.numbered_from.is_some();
+        let note = self.live_stick.is_some().then(|| self.t(
+            "Nomor belum dipakai. Yang di preview baru contoh.",
+            "Numbers not applied yet. The preview only shows a sample.",
+        ));
 
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            ui.vertical(|ui| {
-                ui.set_width(left_w);
-                card_box(ui, ct, |ui| {
-                    card_h3(ui, ct, form_title);
-                    card_input_style(ui, ct);
-                    stick_form(ui, &mut self.stick, self.en, ct);
-                });
-            });
-            ui.vertical(|ui| {
-                ui.set_width(right_w);
-                card_box(ui, ct, |ui| {
-                    card_h3(ui, ct, "Preview");
-                    card_input_style(ui, ct);
-                    card_drag_row(ui, ct, prev_label, egui::DragValue::new(&mut self.stamp_page).update_while_editing(false).range(1..=total.max(1)));
-                    let desired = (self.stamp_seq, source.clone(), self.stick.clone(), self.stamp_page);
-                    let have_tex = self.stamp.as_ref().map_or(false, |(file, settings, page, _)| {
-                        *file == source && *settings == self.stick && *page == self.stamp_page
-                    });
-                    let attempted = self.stamp_key.as_ref() == Some(&desired);
-                    if !have_tex && !attempted && !self.stamp_busy && !ui.input(|i| i.pointer.any_down()) {
-                        self.stamp_busy = true;
-                        self.stamp_key = Some(desired);
-                        let (seq, stick, page) = (self.stamp_seq, self.stick.clone(), self.stamp_page);
-                        let src_job = source.clone();
-                        let (tx, ctx) = (self.stamp_tx.clone(), ui.ctx().clone());
-                        std::thread::spawn(move || {
-                            let pdf = temp_dir().join(format!("stamp-{seq}-{page}.pdf"));
-                            let result = std::fs::create_dir_all(temp_dir())
-                                .map_err(|e| e.to_string())
-                                .and_then(|_| {
-                                    stick::export(&src_job.to_string_lossy(), &pdf.to_string_lossy(), &stick, Some(page))
-                                        .map_err(|e| e.to_string())
-                                })
-                                .and_then(|_| render_file(pdf.clone(), 1, 900).map_err(|e| e.to_string()));
-                            let _ = std::fs::remove_file(&pdf);
-                            let _ = tx.send((seq, src_job, stick, page, result));
-                            ctx.request_repaint();
-                        });
-                    }
-                    ui.vertical_centered(|ui| {
-                        if self.stamp_busy {
-                            ui.spinner();
-                        } else if let Some((.., texture)) = &self.stamp {
-                            ui.add(egui::Image::new(texture).max_size(vec2((right_w - 28.0).max(160.0), 360.0)));
-                        }
-                    });
-                });
-            });
+        card_box(ui, ct, |ui| {
+            card_h3(ui, ct, form_title);
+            card_input_style(ui, ct);
+            stick_form(ui, &mut self.stick, self.en, ct);
+            if let Some(note) = note {
+                ui.label(egui::RichText::new(note).size(12.0).color(ct.ac));
+            }
         });
 
         let (mut do_use, mut do_remove, mut do_export) = (false, false, false);
@@ -148,6 +104,7 @@ impl App {
                     if self.input.is_some() {
                         self.numbered_from = Some(source.clone());
                         self.numbered_tmp = Some(output);
+                        self.applied_stick = Some(self.stick.clone());
                     } else {
                         self.stale_pdfs.push(output);
                     }
@@ -172,53 +129,13 @@ impl App {
         }
     }
 
-    /// Nomor urut per potongan, khusus Step & Repeat
+    /// Tiket / nota: nanti datanya diambil dari CSV atau Excel
     pub(super) fn ticket_tab(&mut self, ui: &mut egui::Ui, ct: CardTheme) {
-        if self.neutral || self.kind != Kind::Repeat {
-            let title = self.t("Tiket / nota", "Tickets");
-            let msg = self.t("Khusus mode Step & Repeat.", "Step & Repeat mode only.");
-            let btn = self.t("Pindah ke Step & Repeat", "Switch to Step & Repeat");
-            let mut switch = false;
-            card_box(ui, ct, |ui| {
-                card_h3(ui, ct, title);
-                ui.label(egui::RichText::new(msg).size(12.5).color(ct.note));
-                if go_button(ui, ct, btn, true).clicked() {
-                    switch = true;
-                }
-            });
-            if switch {
-                self.kind = Kind::Repeat;
-                self.neutral = false;
-                self.sheet = 0;
-                self.dirty = true;
-            }
-            return;
-        }
-        let en = self.en;
-        let t = |id: &'static str, english: &'static str| if en { english } else { id };
-        let o = &mut self.o;
-        let mut changed = false;
+        let title = self.t("Tiket / nota", "Tickets");
+        let msg = self.t("Segera hadir: isi tiket dari data CSV atau Excel.", "Coming soon: fill tickets from CSV or Excel data.");
         card_box(ui, ct, |ui| {
-            card_h3(ui, ct, t("Tiket / nota", "Tickets"));
-            card_input_style(ui, ct);
-            changed |= card_checkbox(ui, ct, &mut o.num_on, t("Pakai nomor urut", "Add serial numbers")).changed();
-            if o.num_on {
-                changed |= card_checkbox(ui, ct, &mut o.num_label, "\"No. \"").changed();
-                let before = (o.num_start, o.num_count, o.num_digits, o.num_x, o.num_y, o.num_size);
-                for (label, v, max) in [
-                    (t("Mulai dari", "Start at"), &mut o.num_start, 9_999_999),
-                    (t("Jumlah", "Count"), &mut o.num_count, 20_000),
-                    (t("Digit", "Digits"), &mut o.num_digits, 12),
-                ] {
-                    card_drag_row(ui, ct, label, egui::DragValue::new(v).update_while_editing(false).range(1..=max));
-                }
-                for (label, v) in [(t("Dari kiri", "From left"), &mut o.num_x), (t("Dari bawah", "From bottom"), &mut o.num_y)] {
-                    card_drag_row(ui, ct, label, egui::DragValue::new(v).update_while_editing(false).range(0.0..=1000.0).unit());
-                }
-                card_drag_row(ui, ct, t("Ukuran huruf", "Font size"), egui::DragValue::new(&mut o.num_size).update_while_editing(false).range(4.0..=72.0).suffix(" pt"));
-                changed |= before != (o.num_start, o.num_count, o.num_digits, o.num_x, o.num_y, o.num_size);
-            }
+            card_h3(ui, ct, title);
+            ui.label(egui::RichText::new(msg).size(12.5).color(ct.note));
         });
-        self.dirty |= changed;
     }
 }

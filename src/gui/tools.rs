@@ -8,7 +8,7 @@ impl App {
         let title = self.t("Perhatian", "Notice");
         let pos = ctx.screen_rect().center() - vec2(190.0, 110.0);
         let (mut open, mut ok) = (true, false);
-        tool_window(ctx, title, Some("jendela_gagal"), WinIcon::Tile, ct, &mut open, 380.0, pos, false, |ui| {
+        tool_window(ctx, title, Some("jendela_gagal"), WinIcon::Tile, ct, &mut open, 380.0, pos, |ui| {
             card_box(ui, ct, |ui| {
                 ui.label(egui::RichText::new(message).size(13.0).color(ct.tx));
             });
@@ -32,43 +32,37 @@ impl App {
         let corner_settings = pos2((sr.right() - 400.0).max(12.0), 70.0);
         let mut open = self.tools;
         let est_title = if self.en { "Paper estimate" } else { "Hitungan bahan" };
-        tool_window(ctx, est_title, Some("jendela_bahan"), WinIcon::Estimate, ct, &mut open, 330.0, est_pos, false, |ui| {
+        tool_window(ctx, est_title, Some("jendela_bahan"), WinIcon::Estimate, ct, &mut open, 330.0, est_pos, |ui| {
             self.estimate(ui, ct);
         });
         self.tools = open;
-        let num_w = if self.number_tab == 0 && self.input.is_some() {
-            720.0_f32.min((sr.width() - 40.0).max(380.0))
-        } else if self.number_tab == 1 && self.sheet_on {
-            440.0_f32
-        } else {
-            380.0_f32
-        };
+        let num_w = if self.number_tab == 1 && self.sheet_on { 440.0_f32 } else { 380.0_f32 };
         let num_pos = pos2(340.0_f32.min((sr.right() - num_w - 20.0).max(12.0)), 90.0);
         let mut open = self.number_open;
         let num_title = if self.en { "Text & numbers" } else { "Nomor & teks" };
-        tool_window(ctx, num_title, Some("jendela_nomor"), WinIcon::Number, ct, &mut open, num_w, num_pos, true, |ui| {
+        tool_window(ctx, num_title, Some("jendela_nomor"), WinIcon::Number, ct, &mut open, num_w, num_pos, |ui| {
             self.number_window(ui, ct);
         });
         self.number_open = open;
         let mut open = self.pt.open;
-        tool_window(ctx, "Page tools", Some("jendela_halaman"), WinIcon::Tile, ct, &mut open, 360.0, pos2(340.0, 90.0), true, |ui| {
+        tool_window(ctx, "Page tools", Some("jendela_halaman"), WinIcon::Tile, ct, &mut open, 360.0, pos2(340.0, 90.0), |ui| {
             self.pages_window(ui, ct);
         });
         self.pt.open = open;
         let mut open = self.preset_open;
-        tool_window(ctx, "Preset", None, WinIcon::Preset, ct, &mut open, 330.0, corner_preset, false, |ui| {
+        tool_window(ctx, "Preset", None, WinIcon::Preset, ct, &mut open, 330.0, corner_preset, |ui| {
             let changed = self.preset_menu(ui, ct);
             self.dirty |= changed;
         });
         self.preset_open = open;
         let mut open = self.settings_open;
         let set_title = if self.en { "Settings" } else { "Pengaturan" };
-        tool_window(ctx, set_title, Some("jendela_pengaturan"), WinIcon::Settings, ct, &mut open, 380.0, corner_settings, true, |ui| {
+        tool_window(ctx, set_title, Some("jendela_pengaturan"), WinIcon::Settings, ct, &mut open, 380.0, corner_settings, |ui| {
             self.settings_menu(ui, ctx, ct);
         });
         self.settings_open = open;
         let mut open = self.tile_open;
-        tool_window(ctx, "Tile poster", None, WinIcon::Tile, ct, &mut open, 330.0, tile_pos, false, |ui| {
+        tool_window(ctx, "Tile poster", None, WinIcon::Tile, ct, &mut open, 330.0, tile_pos, |ui| {
             self.tile_window(ui, ct);
         });
         self.tile_open = open;

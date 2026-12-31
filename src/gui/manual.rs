@@ -223,7 +223,7 @@ impl App {
             let center = ctx.screen_rect().center() - vec2(160.0, 120.0);
             let mut open = true;
             let (mut discard, mut leave) = (false, false);
-            tool_window(ctx, title, Some("jendela_mata_berubah"), WinIcon::Tile, ct, &mut open, 320.0, center, false, |ui| {
+            tool_window(ctx, title, Some("jendela_mata_berubah"), WinIcon::Tile, ct, &mut open, 320.0, center, |ui| {
                 card_box(ui, ct, |ui| {
                     card_kv_row(ui, ct, self.t("Mata per lembar", "Slots per sheet"),
                         &format!("{} → {}", self.manual_per, base.sheets[0].len()));
@@ -261,7 +261,7 @@ impl App {
         let (mut open, mut reset, mut sheet_changed) = (true, false, false);
         let title = format!("{} {} · {} {}", self.t("Lembar", "Sheet"), n + 1, self.t("mata", "slot"), k + 1);
         let ct = CardTheme::from_index(self.theme);
-        tool_window(ctx, &title, Some("jendela_mata"), WinIcon::Tile, ct, &mut open, 300.0, pos, false, |ui| {
+        tool_window(ctx, &title, Some("jendela_mata"), WinIcon::Tile, ct, &mut open, 300.0, pos, |ui| {
             let mut blank = ov.page.is_none();
             card_box(ui, ct, |ui| {
                 card_input_style(ui, ct);

@@ -85,8 +85,14 @@ impl App {
         self.preview_reset();
         self.status.clear();
         let Some(input) = self.input.clone() else { return };
-        let input = input.to_string_lossy().into_owned();
         let version = self.version;
+        // Contoh nomor: file asli dinomori ke file sementara, lalu itu yang disusun
+        let sample = self.live_stick.clone().map(|stick| {
+            let from = self.numbered_from.clone().unwrap_or_else(|| input.clone());
+            (from, temp_dir().join(format!("contoh-{version}.pdf")), stick)
+        });
+        self.preview_sample = sample.is_some();
+        let input = sample.as_ref().map_or(&input, |(_, to, _)| to).to_string_lossy().into_owned();
         let pdf_path = temp_dir().join(format!("preview-{version}.pdf"));
         let output = pdf_path.to_string_lossy().into_owned();
         let (cols, rows) = self.grid();
@@ -105,11 +111,18 @@ impl App {
         let (tx, ctx) = (self.gen_tx.clone(), ctx.clone());
         self.gen_busy = true;
         let neutral = self.neutral;
-        let source = self.input.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let source = match &mode {
+            Mode::Nup { input, .. } | Mode::SaddleStitch { input, .. } => input.clone(),
+        };
         std::thread::spawn(move || {
             let _t = Timer("proses imposisi", std::time::Instant::now());
             let result = std::fs::create_dir_all(temp_dir())
                 .map_err(|e| e.to_string())
+                .and_then(|_| match &sample {
+                    Some((from, to, stick)) => stick::export(&from.to_string_lossy(), &to.to_string_lossy(), stick, None)
+                        .map_err(|e| e.to_string()),
+                    None => Ok(()),
+                })
                 .and_then(|_| {
                     let made = if neutral {
                         crate::single(&source, &pdf_path.to_string_lossy(), single)
@@ -121,6 +134,9 @@ impl App {
                 .map(|()| pdf_path.clone());
             if result.is_err() {
                 let _ = std::fs::remove_file(&pdf_path);
+            }
+            if let Some((_, to, _)) = &sample {
+                let _ = std::fs::remove_file(to);
             }
             let _ = tx.send((version, result));
             ctx.request_repaint();
@@ -151,6 +167,13 @@ impl App {
 
     pub(super) fn export(&mut self) {
         let Some(src_pdf) = self.ready_pdf.clone() else { return };
+        if self.preview_sample {
+            self.alert = Some(self.t(
+                "Nomor di preview baru contoh. Klik \"Pakai untuk disusun\" dulu, atau tutup jendela Nomor & teks.",
+                "The numbers in the preview are only a sample. Click \"Use for imposing\" first, or close Text & numbers.",
+            ).into());
+            return;
+        }
         let dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("hasil.pdf");
         let Some(output) = dialog.save_file() else { return };
         if self.original_input() == Some(&output) || self.input.as_ref() == Some(&output) {
@@ -312,7 +335,9 @@ impl App {
                                 self.sel = [index].into();
                                 self.anchor = index;
                             }
-                            click.context_menu(|ui| self.page_menu(ui, &mut action));
+                            if click.secondary_clicked() {
+                                self.pt.menu = click.interact_pointer_pos();
+                            }
                         }
                     }
                 });
@@ -334,6 +359,9 @@ impl App {
                     }
                 }
             });
+        }
+        if pickable {
+            self.page_menu(ctx, &mut action);
         }
         if let Some(action) = action {
             self.page_action(ctx, action);

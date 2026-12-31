@@ -27,6 +27,8 @@ struct Crop {
 
 pub(super) struct PageTools {
     pub(super) open: bool,
+    pub(super) menu: Option<egui::Pos2>, // posisi menu klik kanan
+    sub: Option<(usize, f32)>,          // submenu terbuka dan tinggi barisnya
     clip: Option<PathBuf>, // halaman hasil Cut/Copy
     pick: Option<Pick>,
     crop: Option<Crop>,
@@ -45,7 +47,7 @@ pub(super) struct PageTools {
 
 impl Default for PageTools {
     fn default() -> Self {
-        Self { crop: None, pick: None, clip: None, open: false, tab: 0, scope: 0, from: 1, to: 1, parity: 0, copies: 2, collate: true, dest: 0, after: 1, angle: 0, seq: 0 }
+        Self { menu: None, sub: None, crop: None, pick: None, clip: None, open: false, tab: 0, scope: 0, from: 1, to: 1, parity: 0, copies: 2, collate: true, dest: 0, after: 1, angle: 0, seq: 0 }
     }
 }
 
@@ -74,46 +76,77 @@ impl App {
         self.pages_commit(matches!(op, Op::Rotate { .. }), |input, output| crate::pages::apply(input, output, op));
     }
 
-    /// Menu klik kanan di filmstrip
-    pub(super) fn page_menu(&self, ui: &mut egui::Ui, action: &mut Option<PageAction>) {
-        let (_, bg, _, _, _, accent) = THEMES[self.theme];
-        let colors = (rgb(accent), rgb(if self.theme == 0 { 0xffffff } else { bg }));
-        highlight(ui, colors);
-        let item = |ui: &mut egui::Ui, name: &str, keys: &str, value: PageAction, action: &mut Option<PageAction>| {
-            if ui.add(egui::Button::new(name).shortcut_text(keys)).clicked() {
-                *action = Some(value);
-                ui.close_menu();
+    /// Menu klik kanan di filmstrip, bergaya kartu; submenu dibuka ke kiri
+    pub(super) fn page_menu(&mut self, ctx: &egui::Context, action: &mut Option<PageAction>) {
+        let Some(at) = self.pt.menu else { return };
+        let ct = CardTheme::from_index(self.theme);
+        let mut picked = None;
+        let mut sub = self.pt.sub;
+        let main = menu_popup(ctx, ct, "menu_halaman", at, Align2::LEFT_TOP, |ui| {
+            ui.label(egui::RichText::new(format!("{}: {}", self.t("Dipilih", "Selected"), self.sel.len())).size(12.0).color(ct.note));
+            menu_line(ui, ct);
+            let mut row = |ui: &mut egui::Ui, name: &str, keys: &str, enabled: bool, value: PageAction| {
+                let r = menu_item(ui, ct, name, keys, enabled, false, false);
+                if r.hovered() {
+                    sub = None;
+                }
+                if r.clicked() {
+                    picked = Some(value);
+                }
+            };
+            let parent = |ui: &mut egui::Ui, name: &str, n: usize, sub: &mut Option<(usize, f32)>| {
+                let r = menu_item(ui, ct, name, "", true, true, sub.is_some_and(|(open, _)| open == n));
+                if r.hovered() || r.clicked() {
+                    *sub = Some((n, r.rect.top()));
+                }
+            };
+            // `row` meminjam `sub`, jadi induk submenu dicatat terpisah
+            let mut opened = None;
+            parent(ui, self.t("Sisipkan halaman", "Insert pages"), 0, &mut opened);
+            row(ui, self.t("Ekstrak halaman...", "Extract pages..."), "", true, PageAction::Extract);
+            row(ui, self.t("Ganti halaman...", "Replace pages..."), "", true, PageAction::Replace);
+            row(ui, self.t("Hapus halaman", "Delete pages"), "", true, PageAction::Delete);
+            menu_line(ui, ct);
+            row(ui, self.t("Crop halaman...", "Crop pages..."), "", true, PageAction::Crop);
+            parent(ui, self.t("Putar halaman", "Rotate pages"), 1, &mut opened);
+            menu_line(ui, ct);
+            row(ui, "Cut", "Ctrl+X", true, PageAction::Cut);
+            row(ui, "Copy", "Ctrl+C", true, PageAction::Copy);
+            row(ui, "Paste", "Ctrl+V", self.pt.clip.is_some(), PageAction::Paste);
+            if self.edited_from.is_some() {
+                menu_line(ui, ct);
+                row(ui, self.t("Balik ke file asli", "Revert"), "", true, PageAction::Revert);
             }
-        };
-        ui.label(format!("{}: {}", self.t("Dipilih", "Selected"), self.sel.len()));
-        ui.separator();
-        ui.menu_button(self.t("Sisipkan halaman", "Insert pages"), |ui| {
-            highlight(ui, colors);
-            item(ui, self.t("Dari file...", "From file..."), "", PageAction::InsertFile, action);
-            item(ui, self.t("Halaman kosong", "A blank page"), "", PageAction::InsertBlank, action);
-        });
-        item(ui, self.t("Ekstrak halaman...", "Extract pages..."), "", PageAction::Extract, action);
-        item(ui, self.t("Ganti halaman...", "Replace pages..."), "", PageAction::Replace, action);
-        item(ui, self.t("Hapus halaman", "Delete pages"), "", PageAction::Delete, action);
-        ui.separator();
-        item(ui, self.t("Crop halaman...", "Crop pages..."), "", PageAction::Crop, action);
-        ui.menu_button(self.t("Putar halaman", "Rotate pages"), |ui| {
-            highlight(ui, colors);
-            for (name, degrees) in [("90° CW", 90), ("180°", 180), ("90° CCW", 270)] {
-                item(ui, name, "", PageAction::Rotate(degrees), action);
+            if opened.is_some() {
+                sub = opened;
             }
         });
-        ui.separator();
-        item(ui, "Cut", "Ctrl+X", PageAction::Cut, action);
-        item(ui, "Copy", "Ctrl+C", PageAction::Copy, action);
-        if self.pt.clip.is_some() {
-            item(ui, "Paste", "Ctrl+V", PageAction::Paste, action);
-        } else {
-            ui.add_enabled(false, egui::Button::new("Paste").shortcut_text("Ctrl+V"));
+        let mut side = None;
+        if let Some((n, top)) = sub {
+            let pos = pos2(main.left() - 6.0, top - 8.0);
+            side = Some(menu_popup(ctx, ct, "menu_halaman_sub", pos, Align2::RIGHT_TOP, |ui| {
+                let items: Vec<(&str, PageAction)> = if n == 0 {
+                    vec![(self.t("Dari file...", "From file..."), PageAction::InsertFile), (self.t("Halaman kosong", "A blank page"), PageAction::InsertBlank)]
+                } else {
+                    [("90° CW", 90), ("180°", 180), ("90° CCW", 270)].map(|(name, deg)| (name, PageAction::Rotate(deg))).to_vec()
+                };
+                for (name, value) in items {
+                    if menu_item(ui, ct, name, "", true, false, false).clicked() {
+                        picked = Some(value);
+                    }
+                }
+            }));
         }
-        if self.edited_from.is_some() {
-            ui.separator();
-            item(ui, self.t("Balik ke file asli", "Revert"), "", PageAction::Revert, action);
+        self.pt.sub = sub;
+        let outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| !main.contains(p) && !side.is_some_and(|r| r.contains(p)))
+        });
+        if picked.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            (self.pt.menu, self.pt.sub) = (None, None);
+        }
+        if picked.is_some() {
+            *action = picked;
         }
     }
 
@@ -244,7 +277,7 @@ impl App {
         let pos = pos2(340.0, 100.0);
         let (mut open, mut ok) = (true, false);
         let size = self.page_sizes.get(self.sheet).map(|&(w, h)| (w / crate::MM, h / crate::MM));
-        tool_window(ctx, title, Some("jendela_crop"), WinIcon::Tile, ct, &mut open, 330.0, pos, false, |ui| {
+        tool_window(ctx, title, Some("jendela_crop"), WinIcon::Tile, ct, &mut open, 330.0, pos, |ui| {
             card_box(ui, ct, |ui| {
                 card_input_style(ui, ct);
                 card_checkbox(ui, ct, &mut crop.same, self.t("Samakan semua sisi", "Same on all sides"));
@@ -319,7 +352,7 @@ impl App {
         } else {
             crate::pages::parse_list(&pick.text, pick.count)
         };
-        tool_window(ctx, title, Some("jendela_pilih"), WinIcon::Tile, ct, &mut open, 340.0, pos, false, |ui| {
+        tool_window(ctx, title, Some("jendela_pilih"), WinIcon::Tile, ct, &mut open, 340.0, pos, |ui| {
             card_box(ui, ct, |ui| {
                 card_input_style(ui, ct);
                 card_kv_row(ui, ct, &pick.name, &format!("{} {}", pick.count, self.t("halaman", "pages")));
@@ -511,12 +544,50 @@ impl App {
     }
 }
 
-fn highlight(ui: &mut egui::Ui, (fill, text): (Color32, Color32)) {
-    let widgets = &mut ui.visuals_mut().widgets;
-    for state in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
-        state.weak_bg_fill = fill;
-        state.fg_stroke.color = text;
+fn menu_popup(ctx: &egui::Context, ct: CardTheme, id: &str, pos: egui::Pos2, pivot: Align2, body: impl FnOnce(&mut egui::Ui)) -> Rect {
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .pivot(pivot)
+        .fixed_pos(pos)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::none()
+                .fill(ct.pn)
+                .stroke(Stroke::new(1.0_f32, ct.ln))
+                .rounding(14.0)
+                .inner_margin(8.0)
+                .shadow(shadow(18.0, 44.0, 130))
+                .show(ui, |ui| {
+                    ui.set_width(200.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 3.0);
+                    body(ui);
+                });
+        })
+        .response
+        .rect
+}
+
+fn menu_item(ui: &mut egui::Ui, ct: CardTheme, name: &str, keys: &str, enabled: bool, arrow: bool, open: bool) -> egui::Response {
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(200.0, 30.0), sense);
+    let painter = ui.painter();
+    if enabled && (resp.hovered() || open) {
+        painter.rect(rect, 9.0, ct.res_bg, Stroke::new(1.0_f32, ct.ac));
     }
+    let color = if enabled { ct.tx } else { ct.tx.gamma_multiply(0.4) };
+    painter.text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), color);
+    painter.text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, keys, FontId::proportional(11.5), ct.note);
+    if arrow {
+        let c = pos2(rect.right() - 12.0, rect.center().y);
+        let points = vec![c + vec2(2.0, -4.0), c + vec2(-3.0, 0.0), c + vec2(2.0, 4.0)];
+        painter.add(egui::Shape::convex_polygon(points, ct.ac, Stroke::NONE));
+    }
+    resp
+}
+
+fn menu_line(ui: &mut egui::Ui, ct: CardTheme) {
+    let (rect, _) = ui.allocate_exact_size(vec2(200.0, 7.0), egui::Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, ct.ln));
 }
 
 fn crop_drag(value: &mut f32) -> egui::DragValue<'_> {
