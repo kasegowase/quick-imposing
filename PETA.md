@@ -7,8 +7,10 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - layout.rs: susunan, urutan halaman, tanda potong
 - stick.rs: nomor & teks / tile.rs: poster / images.rs: JPG, PNG
 - units.rs: mm/cm/inch / update.rs: update otomatis
-- manual.rs: mode Manual. Mesin (isi mata, putar, cermin) sudah disambung ke main.rs; menu klik ada di gui/manual.rs
-- pages.rs + gui/pages.rs: Page tools (gandakan, pindah, hapus, putar).
+- manual.rs: mesin mode Manual (isi mata, putar, cermin)
+- gui/manual.rs: menu klik mata, susunan semu mode netral
+- pages.rs: operasi halaman PDF (gandakan, pindah, hapus, putar, sisip, ekstrak, crop)
+- gui/pages.rs: jendela Page tools, menu klik kanan filmstrip, pilih halaman, crop
 
 ## src/gui/
 - mod.rs: struct App, buka/tutup file, preset, worker, kerangka update, start
@@ -31,13 +33,15 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - Perubahan tampilan tidak boleh mengubah logika imposisi/export.
 - AI tidak bisa compile: pengguna yang menjalankan `cargo test`.
 
-## Status
-- Versi 0.5.0. Tahap 1 pemecahan gui.rs lolos dan di-commit.
-- Mode Manual: mesin dan menu klik selesai ditulis.
-- Tahap 2 selesai (mod.rs dipecah). Berikutnya: rapikan tampilan, pecah main.rs.
-- Mode awal netral (field neutral di App): preview satu halaman sampai mode dipilih.
-- Mode netral: panel kiri (ukuran jadi, bleed, tanda potong) + Export per halaman (single() di main.rs). Filmstrip netral: blok halaman, klik kanan hapus/putar. Belum di-compile.
-- Menu klik kanan filmstrip: sisipkan, ekstrak, ganti, hapus, putar, cut/copy/paste (gui/pages.rs). Belum di-compile.
-- Sisipkan/Ganti: bisa pilih halaman sumber. Gagal simpan sekarang memunculkan jendela (saved() di gui/preview.rs). Belum di-compile.
-- Mirror: opsi Potong tepi file (--edge, mm): tepi dipotong, sisanya diperbesar, baru dicermin. Belum di-compile.
-- Crop halaman (menu filmstrip): hanya mengubah batas halaman, crop() di pages.rs. Belum di-compile.
+## Status (31 Des 2026)
+- Rilis terakhir yang sukses: v0.6.0. Perintah rilis v0.6.1 (mirror potong tepi) sudah diberikan, hasilnya belum dicek: `gh release view v0.6.1`.
+- Sudah ada: mode Manual, mode netral + export per halaman, Page tools, menu filmstrip, crop, mirror "Potong tepi file", pesan gagal simpan.
+
+## Mirror "Potong tepi file" (main.rs, fn place)
+- Tepi dipotong, sisanya ditarik ke ukuran asal (tidak proporsional), lalu dicermin di garis potong.
+- Dua lapis: alas bertumpuk 0,5 pt menutup celah, di atasnya cermin persis. Jangan digabung: dulu muncul garis putih / cermin tidak pas.
+
+## Belum
+- Tes Potong tepi ke banyak file (melintang, diputar, ukuran campur, teks mepet pinggir).
+- Tes di Windows: Export menimpa file yang sedang dibuka Acrobat harus memunculkan jendela gagal.
+- Kalau mau: pecah main.rs, rapikan tampilan, crop dengan geser mouse.
