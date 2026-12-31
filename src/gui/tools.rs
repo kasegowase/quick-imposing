@@ -5,7 +5,7 @@ use super::*;
 impl App {
     fn alert_window(&mut self, ctx: &egui::Context, ct: CardTheme) {
         let Some(message) = self.alert.clone() else { return };
-        let title = self.t("Gagal menyimpan", "Save failed");
+        let title = self.t("Perhatian", "Notice");
         let pos = ctx.screen_rect().center() - vec2(190.0, 110.0);
         let (mut open, mut ok) = (true, false);
         tool_window(ctx, title, Some("jendela_gagal"), WinIcon::Tile, ct, &mut open, 380.0, pos, false, |ui| {

@@ -1,4 +1,4 @@
-#![allow(dead_code)] // simpan/muat .qimanual belum dipakai tampilan
+#![allow(dead_code)] // sebagian fungsi cuma dipakai test
 //! Modul terpisah untuk mode Manual (klik slot di preview, atur halaman, rotasi 90/180/270, dan mirror).
 //! Dirancang supaya gampang di-merge ke `layout.rs`, `main.rs`, dan `gui.rs` saat fitur sudah mantap.
 
@@ -220,6 +220,41 @@ impl ManualState {
         st
     }
 
+    /// Isi file `.qimanual`: semua mata seperti yang tampil, plus jumlah halaman dan mata.
+    pub fn to_file(&self, shown: &[Vec<Option<usize>>], pages: usize) -> String {
+        let mut st = self.clone();
+        for (s, sheet) in shown.iter().enumerate() {
+            for (k, page) in sheet.iter().enumerate() {
+                st.slots.entry((s, k)).or_default().page = *page;
+            }
+        }
+        st.sheets = shown.len();
+        st.slots.retain(|(s, _), _| *s < shown.len());
+        let per = shown.first().map_or(0, Vec::len);
+        format!("pages={pages}\nper={per}\n{}", st.serialize())
+    }
+
+    /// Baca file `.qimanual`, hasilnya (editan, jumlah halaman waktu disimpan).
+    /// `Err(Some(n))` = file untuk `n` mata per lembar, `Err(None)` = bukan file susunan.
+    pub fn from_file(text: &str, per: usize) -> Result<(Self, usize), Option<usize>> {
+        let number = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.parse::<usize>().ok());
+        let (Some(pages), Some(saved), Some(sheets)) = (number("pages="), number("per="), number("sheets=")) else {
+            return Err(None);
+        };
+        // batas biar file rusak tidak menghabiskan memori
+        if sheets > 10_000 {
+            return Err(None);
+        }
+        if saved != per {
+            return Err(Some(saved));
+        }
+        let st = Self::deserialize(text);
+        if st.sheets > sheets || st.slots.keys().any(|&(_, k)| k >= per) {
+            return Err(None);
+        }
+        Ok((st, pages))
+    }
+
     pub fn default_sidecar_path(pdf_path: &Path) -> PathBuf {
         let mut p = pdf_path.to_path_buf();
         p.set_extension("qimanual");
@@ -275,6 +310,19 @@ mod tests {
         assert!(st.mirrored(0) && !st.mirrored(1));
         let back = ManualState::deserialize(&st.serialize());
         assert!(back.mirror_file && back.mirror_sheets.contains(&1));
+    }
+
+    #[test]
+    fn file_susunan_utuh_dan_dicek() {
+        let mut st = ManualState::default();
+        st.set(0, 1, SlotOverride { page: Some(3), rot_deg: 90, mirror: true });
+        let text = st.to_file(&[vec![Some(0), Some(3)], vec![None, Some(1)]], 4);
+        let (back, pages) = ManualState::from_file(&text, 2).unwrap();
+        assert_eq!((back.sheets, back.slots.len(), pages), (2, 4, 4));
+        assert_eq!(back.get(0, 1, None), SlotOverride { page: Some(3), rot_deg: 90, mirror: true });
+        assert_eq!(back.get(1, 0, Some(9)).page, None);
+        assert_eq!(ManualState::from_file(&text, 4).unwrap_err(), Some(2));
+        assert_eq!(ManualState::from_file("halo", 2).unwrap_err(), None);
     }
 
     #[test]

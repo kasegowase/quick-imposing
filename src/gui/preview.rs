@@ -175,7 +175,7 @@ impl App {
                     e
                 };
                 self.status = self.t("Gagal menyimpan", "Save failed").into();
-                self.alert = Some(format!("{}\n\n{reason}", output.display()));
+                self.alert = Some(format!("{}\n{}\n\n{reason}", self.t("Gagal menyimpan", "Save failed"), output.display()));
             }
         }
     }

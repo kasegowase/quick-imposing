@@ -43,7 +43,7 @@ struct App {
     pages: usize,
     kind: Kind,
     film_open: bool, // filmstrip disembunyikan sampai tombol di tepi kanan diklik
-    alert: Option<String>, // pesan gagal simpan
+    alert: Option<String>, // pesan peringatan
     neutral_marks: bool, // tanda potong di mode netral, awalnya mati
     sel: std::collections::BTreeSet<usize>, // halaman yang diblok di filmstrip
     anchor: usize, // awal blok Shift+klik

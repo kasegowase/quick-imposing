@@ -121,7 +121,61 @@ impl App {
                 changed = true;
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(self.t("Simpan susunan", "Save layout")).clicked() {
+                self.save_layout(&p);
+            }
+            if ui.button(self.t("Muat susunan", "Load layout")).clicked() {
+                changed |= self.load_layout(p.sheets[0].len());
+            }
+        });
         changed
+    }
+
+    fn save_layout(&mut self, p: &layout::Plan) {
+        let dialog = rfd::FileDialog::new().add_filter("Susunan Manual", &["qimanual"]).set_file_name("susunan.qimanual");
+        let Some(mut path) = dialog.save_file() else { return };
+        path.set_extension("qimanual");
+        let shown: Vec<Vec<Option<usize>>> = p.sheets.iter().map(|s| s.iter().map(|slot| slot.page).collect()).collect();
+        if let Err(e) = std::fs::write(&path, self.manual.to_file(&shown, self.chosen().len())) {
+            self.alert = Some(format!("{}\n{}\n\n{e}", self.t("Susunan gagal disimpan.", "Could not save the layout."), path.display()));
+        }
+    }
+
+    /// `true` = susunan dimuat, preview harus disusun ulang.
+    fn load_layout(&mut self, per: usize) -> bool {
+        let dialog = rfd::FileDialog::new().add_filter("Susunan Manual", &["qimanual"]);
+        let Some(path) = dialog.pick_file() else { return false };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                self.alert = Some(format!("{}\n\n{e}", self.t("File susunan gagal dibuka.", "Could not open the layout file.")));
+                return false;
+            }
+        };
+        match ManualState::from_file(&text, per) {
+            Ok((st, pages)) => {
+                let now = self.chosen().len();
+                if pages != now {
+                    self.alert = Some(format!("{} {pages}, {} {now}.\n{}",
+                        self.t("Susunan dimuat, tapi halamannya beda: waktu disimpan", "Layout loaded, but page counts differ: saved"),
+                        self.t("sekarang", "now"),
+                        self.t("Cek lagi isi tiap mata.", "Check every slot.")));
+                }
+                (self.manual, self.manual_per, self.manual_pos) = (st, per, None);
+                true
+            }
+            Err(saved) => {
+                self.alert = Some(match saved {
+                    Some(n) => format!("{} {n}, {} {per}.\n{}",
+                        self.t("Susunan ini untuk mata per lembar:", "This layout needs slots per sheet:"),
+                        self.t("sekarang", "now"),
+                        self.t("Samakan dulu setelannya, lalu muat lagi.", "Match the settings, then load again.")),
+                    None => self.t("Bukan file susunan yang valid.", "Not a valid layout file.").into(),
+                });
+                false
+            }
+        }
     }
 
     /// Bikin mata bisa diklik dan tandai yang sedang dipilih
