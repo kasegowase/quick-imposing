@@ -57,7 +57,7 @@ struct Opts {
     /// Bleed dibuat dengan memantulkan tepi halaman
     #[arg(long)]
     mirror: bool,
-    /// Mirror: potong tepi file sebesar ini (mm) lalu perbesar, untuk membuang garis putih
+    /// Mirror: potong tepi file sebesar ini (mm), sisanya ditarik ke ukuran asal lalu dicerminkan
     #[arg(long, default_value_t = 0.0)]
     edge: f32,
     /// Halaman per katern untuk perfect bound (0 = saddle stitch)
@@ -326,10 +326,11 @@ impl Sheet {
             1 => (-1, 2.0 * hi - 0.5),
             _ => (1, 0.0),
         };
-        // potong tepi: isi dibuang selebar `e` di tiap sisi, sisanya diperbesar sampai
-        // pas di tepi semula, baru dicerminkan. Ukuran jadi tidak berubah.
+        // potong tepi: isi dibuang selebar `e` di tiap sisi, hasilnya ditarik kembali ke
+        // ukuran asal (tidak harus proporsional), baru dicerminkan di tepi ukuran jadi.
         let e = if o.mirror && b > 0.0 { (o.edge * MM).clamp(0.0, (pw * sx).min(ph * sy) / 4.0) } else { 0.0 };
         let (width, height) = (pw * sx, ph * sy);
+        const SEAM: f32 = 0.5; // tumpang tindih penutup sambungan
         let zoom = if e > 0.0 {
             let (kx, ky) = (width / (width - 2.0 * e), height / (height - 2.0 * e));
             let (tx, ty) = ((dx + width / 2.0) * (1.0 - kx), (dy + height / 2.0) * (1.0 - ky));
@@ -338,20 +339,29 @@ impl Sheet {
             String::new()
         };
         // petak (awal, lebar) salinan kiri/bawah, tengah, kanan/atas; yang tengah digambar terakhir
-        let tile = |i: i32, lo: f32, size: f32| match i {
-            -1 => (lo - 14400.0, 14400.25),
-            1 => (lo + size - 0.25, 14400.0),
-            _ => (lo, size),
+        let tile = |i: i32, lo: f32, size: f32, seam: f32| {
+            let (a, z) = (lo, lo + size);
+            match i {
+                -1 => (a - 14400.0, 14400.0 + seam),
+                1 => (z - seam, 14400.0),
+                _ => (a, z - a),
+            }
         };
-        for &ix in steps {
+        // cermin di garis potong. `seam` > 0 hanya untuk lapisan alas: digeser supaya daerah
+        // tumpang tindihnya tetap dari dalam potongan
+        let fold = |i: i32, lo: f32, size: f32, seam: f32| match i {
+            -1 => (-1, 2.0 * lo + 2.0 * seam),
+            1 => (-1, 2.0 * (lo + size) - 2.0 * seam),
+            _ => (1, 0.0),
+        };
+        let layers: &[f32] = if e > 0.0 { &[SEAM, 0.0] } else { &[0.0] };
+        for (&seam, &ix) in layers.iter().flat_map(|s| steps.iter().map(move |i| (s, i))) {
             for &iy in steps {
-                let (fx, tx) = flip(ix, dx, dx + width);
-                let (fy, ty) = flip(iy, dy, dy + height);
-                let inner = if e > 0.0 {
-                    let ((px, w), (py, h)) = (tile(ix, dx, width), tile(iy, dy, height));
-                    format!("{px} {py} {w} {h} re W n ")
+                let ((fx, tx), (fy, ty), inner) = if e > 0.0 {
+                    let ((px, w), (py, h)) = (tile(ix, dx, width, seam), tile(iy, dy, height, seam));
+                    (fold(ix, dx, width, seam), fold(iy, dy, height, seam), format!("{px} {py} {w} {h} re W n "))
                 } else {
-                    String::new()
+                    (flip(ix, dx, dx + width), flip(iy, dy, dy + height), String::new())
                 };
                 self.ops += &format!(
                     "q {x0} {y0} {cw} {ch} re W n {turn}{extra}{inner}{fx} 0 0 {fy} {tx} {ty} cm {zoom}{matrix} cm /{name} Do Q\n");
@@ -828,6 +838,6 @@ mod tests {
             sheet.ops
         };
         assert_eq!(ops("0").matches("re W n").count(), 9);
-        assert_eq!(ops("1").matches("re W n").count(), 18);
+        assert_eq!(ops("1").matches("re W n").count(), 36);
     }
 }
