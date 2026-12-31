@@ -57,6 +57,9 @@ struct Opts {
     /// Bleed dibuat dengan memantulkan tepi halaman
     #[arg(long)]
     mirror: bool,
+    /// Mirror: potong tepi file sebesar ini (mm) lalu perbesar, untuk membuang garis putih
+    #[arg(long, default_value_t = 0.0)]
+    edge: f32,
     /// Halaman per katern untuk perfect bound (0 = saddle stitch)
     #[arg(long, default_value_t = 0)]
     section: usize,
@@ -323,12 +326,35 @@ impl Sheet {
             1 => (-1, 2.0 * hi - 0.5),
             _ => (1, 0.0),
         };
+        // potong tepi: isi dibuang selebar `e` di tiap sisi, sisanya diperbesar sampai
+        // pas di tepi semula, baru dicerminkan. Ukuran jadi tidak berubah.
+        let e = if o.mirror && b > 0.0 { (o.edge * MM).clamp(0.0, (pw * sx).min(ph * sy) / 4.0) } else { 0.0 };
+        let (width, height) = (pw * sx, ph * sy);
+        let zoom = if e > 0.0 {
+            let (kx, ky) = (width / (width - 2.0 * e), height / (height - 2.0 * e));
+            let (tx, ty) = ((dx + width / 2.0) * (1.0 - kx), (dy + height / 2.0) * (1.0 - ky));
+            format!("{kx} 0 0 {ky} {tx} {ty} cm ")
+        } else {
+            String::new()
+        };
+        // petak (awal, lebar) salinan kiri/bawah, tengah, kanan/atas; yang tengah digambar terakhir
+        let tile = |i: i32, lo: f32, size: f32| match i {
+            -1 => (lo - 14400.0, 14400.25),
+            1 => (lo + size - 0.25, 14400.0),
+            _ => (lo, size),
+        };
         for &ix in steps {
             for &iy in steps {
-                let (fx, tx) = flip(ix, dx, dx + pw * sx);
-                let (fy, ty) = flip(iy, dy, dy + ph * sy);
+                let (fx, tx) = flip(ix, dx, dx + width);
+                let (fy, ty) = flip(iy, dy, dy + height);
+                let inner = if e > 0.0 {
+                    let ((px, w), (py, h)) = (tile(ix, dx, width), tile(iy, dy, height));
+                    format!("{px} {py} {w} {h} re W n ")
+                } else {
+                    String::new()
+                };
                 self.ops += &format!(
-                    "q {x0} {y0} {cw} {ch} re W n {turn}{extra}{fx} 0 0 {fy} {tx} {ty} cm {matrix} cm /{name} Do Q\n");
+                    "q {x0} {y0} {cw} {ch} re W n {turn}{extra}{inner}{fx} 0 0 {fy} {tx} {ty} cm {zoom}{matrix} cm /{name} Do Q\n");
             }
         }
         self.xobjects.set(name, p.id);
@@ -787,5 +813,21 @@ mod tests {
         else { panic!("mode harus Nup") };
         assert_eq!(single_pad(Opts { marks: false, ..o }), 3.0);
         assert_eq!(single_trim(100.0, 200.0, o), (100.0, 200.0));
+    }
+
+    #[test]
+    fn mirror_timpa_tepi() {
+        let ops = |edge: &str| {
+            let Mode::Nup { o, .. } = Cli::parse_from(["imposisi", "nup", "a.pdf", "b.pdf",
+                "--bleed", "3", "--mirror", "--edge", edge]).mode
+            else { panic!("mode harus Nup") };
+            let mut sheet = Sheet::default();
+            let page = Page { id: (1, 0), w: 100.0, h: 100.0 };
+            sheet.place(page, [20.0, 20.0, 100.0, 100.0], [10.0, 10.0, 130.0, 130.0], false,
+                [0.0, 0.0], false, o, None);
+            sheet.ops
+        };
+        assert_eq!(ops("0").matches("re W n").count(), 9);
+        assert_eq!(ops("1").matches("re W n").count(), 18);
     }
 }

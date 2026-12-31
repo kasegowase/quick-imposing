@@ -154,6 +154,21 @@ impl App {
                         self.o.mirror = source == 2;
                         changed = true;
                     }
+                    if self.o.mirror {
+                        // tutup garis putih di tepi file; 1 px dihitung pada 300 dpi
+                        ui.label(self.t("Potong tepi file", "Trim file edge"));
+                        ui.horizontal(|ui| {
+                            for (name, value) in [("0", 0.0), ("2 px", 0.17), ("4 px", 0.34)] {
+                                if ui.selectable_label((self.o.edge - value).abs() < 0.001, name).clicked() {
+                                    self.o.edge = value;
+                                    changed = true;
+                                }
+                            }
+                            let drag = egui::DragValue::new(&mut self.o.edge).update_while_editing(false)
+                                .range(0.0..=2.0).speed(0.01).max_decimals(3).suffix(" mm");
+                            changed |= ui.add(drag).changed();
+                        });
+                    }
                     if self.input.is_some() {
                         if ui.button(self.t("Deteksi bleed file", "Detect file bleed")).clicked() {
                             let item = (self.o.item_w, self.o.item_h);
