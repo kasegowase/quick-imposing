@@ -156,6 +156,20 @@ fn rebuild(input: &str, output: &str,
     Ok(total)
 }
 
+/// "1,3,5-8" -> indeks mulai 0; `None` kalau tidak valid
+pub fn parse_list(text: &str, count: usize) -> Option<BTreeSet<usize>> {
+    let mut out = BTreeSet::new();
+    for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let (a, b) = (a.trim().parse::<usize>().ok()?, b.trim().parse::<usize>().ok()?);
+        if a == 0 || a > b || b > count {
+            return None;
+        }
+        out.extend(a - 1..b);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// Tulis PDF halaman kosong seukuran `w` x `h` pt
 pub fn blank(output: &str, w: f32, h: f32) -> Res<()> {
     let mut doc = Document::with_version("1.5");
@@ -247,6 +261,13 @@ mod tests {
         assert_eq!(splice(&a, &a, &BTreeSet::from([0]), 0, other()).unwrap(), 2);
         assert_eq!(Document::load(&a).unwrap().get_pages().len(), 2);
         let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+    }
+
+    #[test]
+    fn baca_daftar_halaman() {
+        assert_eq!(parse_list("1, 3-4", 5), Some(BTreeSet::from([0, 2, 3])));
+        assert_eq!(parse_list("6", 5), None);
+        assert_eq!(parse_list("", 5), None);
     }
 
     #[test]

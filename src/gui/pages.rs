@@ -8,9 +8,20 @@ pub(super) enum PageAction {
     InsertFile, InsertBlank, Extract, Replace, Delete, Rotate(i64), Cut, Copy, Paste, Revert,
 }
 
+struct Pick {
+    path: PathBuf, // salinan PDF sumber di folder sementara
+    name: String,
+    count: usize,
+    all: bool,
+    text: String,
+    remove: std::collections::BTreeSet<usize>,
+    at: usize,
+}
+
 pub(super) struct PageTools {
     pub(super) open: bool,
     clip: Option<PathBuf>, // halaman hasil Cut/Copy
+    pick: Option<Pick>,
     tab: usize,
     scope: usize, // 0 satu halaman, 1 semua, 2 dari-sampai
     from: usize,
@@ -26,11 +37,15 @@ pub(super) struct PageTools {
 
 impl Default for PageTools {
     fn default() -> Self {
-        Self { clip: None, open: false, tab: 0, scope: 0, from: 1, to: 1, parity: 0, copies: 2, collate: true, dest: 0, after: 1, angle: 0, seq: 0 }
+        Self { pick: None, clip: None, open: false, tab: 0, scope: 0, from: 1, to: 1, parity: 0, copies: 2, collate: true, dest: 0, after: 1, angle: 0, seq: 0 }
     }
 }
 
 impl PageTools {
+    pub(super) fn forget_pick(&mut self) {
+        self.pick = None;
+    }
+
     pub(super) fn can_paste(&self) -> bool {
         self.clip.is_some()
     }
@@ -109,12 +124,12 @@ impl App {
             PageAction::Revert => self.pages_revert(),
             PageAction::InsertFile => {
                 if let Some(path) = pick_pages() {
-                    self.pages_splice(Default::default(), last + 1, path);
+                    self.pages_pick(Default::default(), last + 1, path);
                 }
             }
             PageAction::Replace => {
                 if let Some(path) = pick_pages() {
-                    self.pages_splice(selected, first, path);
+                    self.pages_pick(selected, first, path);
                 }
             }
             PageAction::InsertBlank => {
@@ -136,14 +151,12 @@ impl App {
             PageAction::Extract => {
                 let dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("ekstrak.pdf");
                 if let Some(output) = dialog.save_file() {
-                    self.status = if self.original_input() == Some(&output) || self.input.as_ref() == Some(&output) {
-                        self.t("Nama harus beda dengan file asal", "Use a different file name").into()
+                    if self.original_input() == Some(&output) || self.input.as_ref() == Some(&output) {
+                        self.status = self.t("Nama harus beda dengan file asal", "Use a different file name").into();
                     } else {
-                        match self.pages_write(&selected, &output) {
-                            Ok(()) => format!("OK: {}", output.display()),
-                            Err(e) => e,
-                        }
-                    };
+                        let result = self.pages_write(&selected, &output);
+                        self.saved(&output, result);
+                    }
                 }
             }
             PageAction::Copy | PageAction::Cut => {
@@ -180,6 +193,68 @@ impl App {
         });
     }
 
+    /// File lebih dari satu halaman: tanya dulu halaman mana yang diambil
+    fn pages_pick(&mut self, remove: std::collections::BTreeSet<usize>, at: usize, source: PathBuf) {
+        self.pt.seq += 1;
+        let path = temp_dir().join(format!("sumber-{}.pdf", self.pt.seq));
+        let opened = std::fs::create_dir_all(temp_dir()).map_err(|e| e.to_string()).and_then(|_| {
+            let (mut doc, ids) = crate::open_doc(&source.to_string_lossy()).map_err(|e| e.to_string())?;
+            doc.save(&path).map_err(|e| e.to_string())?;
+            Ok(ids.len())
+        });
+        match opened {
+            Ok(1) => self.pages_splice(remove, at, path),
+            Ok(count) => {
+                let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.pt.pick = Some(Pick { path, name, count, all: true, text: format!("1-{count}"), remove, at });
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    pub(super) fn pick_window(&mut self, ctx: &egui::Context, ct: CardTheme) {
+        let Some(mut pick) = self.pt.pick.take() else { return };
+        let title = self.t("Pilih halaman", "Choose pages");
+        let pos = ctx.screen_rect().center() - vec2(170.0, 140.0);
+        let (mut open, mut ok) = (true, false);
+        let chosen = if pick.all {
+            Some((0..pick.count).collect())
+        } else {
+            crate::pages::parse_list(&pick.text, pick.count)
+        };
+        tool_window(ctx, title, Some("jendela_pilih"), WinIcon::Tile, ct, &mut open, 340.0, pos, false, |ui| {
+            card_box(ui, ct, |ui| {
+                card_input_style(ui, ct);
+                card_kv_row(ui, ct, &pick.name, &format!("{} {}", pick.count, self.t("halaman", "pages")));
+                let kinds = [self.t("Semua", "All"), self.t("Sebagian", "Some")];
+                if let Some(i) = win_seg_idx(ui, ct, usize::from(!pick.all), &kinds) {
+                    pick.all = i == 0;
+                }
+                if !pick.all {
+                    ui.add(egui::TextEdit::singleline(&mut pick.text).hint_text("1,3,5-8").desired_width(f32::INFINITY));
+                    if chosen.is_none() {
+                        ui.label(egui::RichText::new(self.t("Contoh: 1,3,5-8", "Example: 1,3,5-8"))
+                            .size(12.0).color(ct.note));
+                    }
+                }
+            });
+            ok = go_button(ui, ct, self.t("Sisipkan", "Insert"), true).clicked();
+        });
+        match chosen {
+            Some(chosen) if ok => {
+                let chosen: std::collections::BTreeSet<usize> = chosen;
+                let skip = (0..pick.count).filter(|i| !chosen.contains(i)).collect();
+                let path = pick.path.to_string_lossy().into_owned();
+                match crate::pages::apply_list(&path, &path, &skip, None) {
+                    Ok(_) => self.pages_splice(pick.remove, pick.at, pick.path),
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
+            _ if open => self.pt.pick = Some(pick),
+            _ => {}
+        }
+    }
+
     fn pages_splice(&mut self, remove: std::collections::BTreeSet<usize>, at: usize, source: PathBuf) {
         self.pages_commit(false, |input, output| {
             let (other, _) = crate::open_doc(&source.to_string_lossy())?;
@@ -211,14 +286,12 @@ impl App {
         let (Some(input), Some(original)) = (self.input.clone(), self.original_input().cloned()) else { return };
         let dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("halaman.pdf");
         if let Some(output) = dialog.save_file() {
-            self.status = if output == original || output == input {
-                self.t("Nama harus beda dengan file asal", "Use a different file name").into()
+            if output == original || output == input {
+                self.status = self.t("Nama harus beda dengan file asal", "Use a different file name").into();
             } else {
-                match std::fs::copy(&input, &output) {
-                    Ok(_) => format!("OK: {}", output.display()),
-                    Err(e) => e.to_string(),
-                }
-            };
+                let result = std::fs::copy(&input, &output).map(|_| ()).map_err(|e| e.to_string());
+                self.saved(&output, result);
+            }
         }
     }
 

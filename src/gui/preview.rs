@@ -157,10 +157,27 @@ impl App {
             self.status = self.t("Nama harus beda dengan file asal", "Use a different file name").into();
             return;
         }
-        self.status = match std::fs::copy(&src_pdf, &output) {
-            Ok(_) => format!("OK: {}", output.display()),
-            Err(e) => e.to_string(),
-        };
+        let result = std::fs::copy(&src_pdf, &output).map(|_| ()).map_err(|e| e.to_string());
+        self.saved(&output, result);
+    }
+
+    /// Hasil menyimpan file; kalau gagal dimunculkan jendela, bukan cuma teks kecil
+    pub(super) fn saved(&mut self, output: &Path, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.status = format!("OK: {}", output.display()),
+            Err(e) => {
+                // file lama ada tapi tidak bisa ditulis = biasanya sedang dibuka program lain
+                let locked = output.exists() && std::fs::OpenOptions::new().write(true).open(output).is_err();
+                let reason = if locked {
+                    self.t("File sedang dibuka program lain (misalnya Acrobat). Tutup dulu, lalu simpan lagi.",
+                        "The file is open in another program. Close it and save again.").to_string()
+                } else {
+                    e
+                };
+                self.status = self.t("Gagal menyimpan", "Save failed").into();
+                self.alert = Some(format!("{}\n\n{reason}", output.display()));
+            }
+        }
     }
 
     /// Ukuran kecil di bawah halaman, muncul saat mouse didekatkan ke bawah

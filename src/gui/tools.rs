@@ -3,9 +3,27 @@
 use super::*;
 
 impl App {
+    fn alert_window(&mut self, ctx: &egui::Context, ct: CardTheme) {
+        let Some(message) = self.alert.clone() else { return };
+        let title = self.t("Gagal menyimpan", "Save failed");
+        let pos = ctx.screen_rect().center() - vec2(190.0, 110.0);
+        let (mut open, mut ok) = (true, false);
+        tool_window(ctx, title, Some("jendela_gagal"), WinIcon::Tile, ct, &mut open, 380.0, pos, false, |ui| {
+            card_box(ui, ct, |ui| {
+                ui.label(egui::RichText::new(message).size(13.0).color(ct.tx));
+            });
+            ok = go_button(ui, ct, "OK", true).clicked();
+        });
+        if ok || !open {
+            self.alert = None;
+        }
+    }
+
     pub(super) fn tool_windows(&mut self, ctx: &egui::Context) {
         // jendela alat mengambang di atas tampilan utama
         let ct = CardTheme::from_index(self.theme);
+        self.alert_window(ctx, ct);
+        self.pick_window(ctx, ct);
         let sr = ctx.screen_rect();
         let est_pos = pos2(360.0_f32.min((sr.right() - 350.0).max(12.0)), 140.0);
         let tile_pos = pos2(380.0_f32.min((sr.right() - 350.0).max(12.0)), 160.0);
@@ -334,6 +352,7 @@ impl App {
         let orig = self.original_input().cloned();
         let src = self.src;
         let status = self.status.clone();
+        let mut written: Option<(PathBuf, Result<(), String>)> = None;
         let mut new_status = None;
         res_box(ui, ct, |ui| {
             let Some(input) = input else {
@@ -350,14 +369,13 @@ impl App {
             if go_button(ui, ct, "Export PDF...", true).clicked() {
                 let dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("tile.pdf");
                 if let Some(output) = dialog.save_file() {
-                    new_status = Some(if orig.as_ref() == Some(&output) || output == input {
-                        diff_name.into()
+                    if orig.as_ref() == Some(&output) || output == input {
+                        new_status = Some(diff_name.into());
                     } else {
-                        match crate::tile::export(&input.to_string_lossy(), &output.to_string_lossy(), t) {
-                            Ok(()) => format!("OK: {}", output.display()),
-                            Err(e) => e.to_string(),
-                        }
-                    });
+                        let result = crate::tile::export(&input.to_string_lossy(), &output.to_string_lossy(), t)
+                            .map_err(|e| e.to_string());
+                        written = Some((output, result));
+                    }
                 }
             }
             if !status.is_empty() {
@@ -367,6 +385,9 @@ impl App {
         });
         if let Some(s) = new_status {
             self.status = s;
+        }
+        if let Some((output, result)) = written {
+            self.saved(&output, result);
         }
     }
 }

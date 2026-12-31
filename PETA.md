@@ -38,3 +38,4 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - Mode awal netral (field neutral di App): preview satu halaman sampai mode dipilih.
 - Mode netral: panel kiri (ukuran jadi, bleed, tanda potong) + Export per halaman (single() di main.rs). Filmstrip netral: blok halaman, klik kanan hapus/putar. Belum di-compile.
 - Menu klik kanan filmstrip: sisipkan, ekstrak, ganti, hapus, putar, cut/copy/paste (gui/pages.rs). Crop halaman masih nonaktif. Belum di-compile.
+- Sisipkan/Ganti: bisa pilih halaman sumber. Gagal simpan sekarang memunculkan jendela (saved() di gui/preview.rs). Belum di-compile.

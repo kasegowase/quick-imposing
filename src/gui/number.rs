@@ -161,14 +161,13 @@ impl App {
         if do_export {
             let dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("bernomor.pdf");
             if let Some(output) = dialog.save_file() {
-                self.status = if output == source || output == input || self.original_input() == Some(&output) {
-                    diff_name.into()
+                if output == source || output == input || self.original_input() == Some(&output) {
+                    self.status = diff_name.into();
                 } else {
-                    match stick::export(&source.to_string_lossy(), &output.to_string_lossy(), &self.stick, None) {
-                        Ok(()) => format!("OK: {}", output.display()),
-                        Err(e) => e.to_string(),
-                    }
-                };
+                    let result = stick::export(&source.to_string_lossy(), &output.to_string_lossy(), &self.stick, None)
+                        .map_err(|e| e.to_string());
+                    self.saved(&output, result);
+                }
             }
         }
     }
