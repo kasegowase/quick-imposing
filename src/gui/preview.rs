@@ -355,6 +355,7 @@ impl App {
         };
         let area = ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(p.w, p.h) * k)).rect;
         self.manual_click(ui, p, index, area, k);
+        self.crop_overlay(ui, p, index, area);
         if !self.numbers || self.neutral {
             return;
         }

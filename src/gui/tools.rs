@@ -24,6 +24,7 @@ impl App {
         let ct = CardTheme::from_index(self.theme);
         self.alert_window(ctx, ct);
         self.pick_window(ctx, ct);
+        self.crop_window(ctx, ct);
         let sr = ctx.screen_rect();
         let est_pos = pos2(360.0_f32.min((sr.right() - 350.0).max(12.0)), 140.0);
         let tile_pos = pos2(380.0_f32.min((sr.right() - 350.0).max(12.0)), 160.0);

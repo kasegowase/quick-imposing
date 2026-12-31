@@ -37,6 +37,7 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - Tahap 2 selesai (mod.rs dipecah). Berikutnya: rapikan tampilan, pecah main.rs.
 - Mode awal netral (field neutral di App): preview satu halaman sampai mode dipilih.
 - Mode netral: panel kiri (ukuran jadi, bleed, tanda potong) + Export per halaman (single() di main.rs). Filmstrip netral: blok halaman, klik kanan hapus/putar. Belum di-compile.
-- Menu klik kanan filmstrip: sisipkan, ekstrak, ganti, hapus, putar, cut/copy/paste (gui/pages.rs). Crop halaman masih nonaktif. Belum di-compile.
+- Menu klik kanan filmstrip: sisipkan, ekstrak, ganti, hapus, putar, cut/copy/paste (gui/pages.rs). Belum di-compile.
 - Sisipkan/Ganti: bisa pilih halaman sumber. Gagal simpan sekarang memunculkan jendela (saved() di gui/preview.rs). Belum di-compile.
 - Mirror: opsi Potong tepi file (--edge, mm): tepi dipotong, sisanya diperbesar, baru dicermin. Belum di-compile.
+- Crop halaman (menu filmstrip): hanya mengubah batas halaman, crop() di pages.rs. Belum di-compile.

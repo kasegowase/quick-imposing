@@ -170,6 +170,41 @@ pub fn parse_list(text: &str, count: usize) -> Option<BTreeSet<usize>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Potongan [atas, bawah, kiri, kanan] menurut tampilan -> kotak halaman baru.
+/// `rotate` = putaran halaman; hasilnya dalam koordinat asli halaman.
+fn cropped(b: [f32; 4], rotate: i32, [t, bt, l, r]: [f32; 4]) -> [f32; 4] {
+    let [left, bottom, right, top] = match rotate.rem_euclid(360) {
+        90 => [t, l, bt, r],
+        180 => [r, t, l, bt],
+        270 => [bt, r, t, l],
+        _ => [l, bt, r, t],
+    };
+    [b[0] + left, b[1] + bottom, b[2] - right, b[3] - top]
+}
+
+/// Potong batas halaman terpilih. Isinya tidak dibuang, hanya tidak ditampilkan.
+pub fn crop(input: &str, output: &str, selected: &BTreeSet<usize>, cut: [f32; 4]) -> Res<usize> {
+    let (mut doc, ids) = crate::open_doc(input)?;
+    for (i, &id) in ids.iter().enumerate() {
+        if !selected.contains(&i) {
+            continue;
+        }
+        let (b, rotate, w, h) = crate::page_metrics(&doc, id)?;
+        if w - cut[2] - cut[3] < 5.0 || h - cut[0] - cut[1] < 5.0 {
+            return Err(format!("Potongan terlalu besar untuk halaman {}", i + 1).into());
+        }
+        let boxed: Vec<Object> = cropped(b, rotate, cut).iter().map(|&v| v.into()).collect();
+        let page = doc.get_object_mut(id)?.as_dict_mut()?;
+        page.set("MediaBox", boxed.clone());
+        page.set("CropBox", boxed);
+        for key in [&b"BleedBox"[..], b"TrimBox", b"ArtBox"] {
+            page.remove(key);
+        }
+    }
+    doc.save(output)?;
+    Ok(ids.len())
+}
+
 /// Tulis PDF halaman kosong seukuran `w` x `h` pt
 pub fn blank(output: &str, w: f32, h: f32) -> Res<()> {
     let mut doc = Document::with_version("1.5");
@@ -268,6 +303,16 @@ mod tests {
         assert_eq!(parse_list("1, 3-4", 5), Some(BTreeSet::from([0, 2, 3])));
         assert_eq!(parse_list("6", 5), None);
         assert_eq!(parse_list("", 5), None);
+    }
+
+    #[test]
+    fn potong_ikut_tampilan() {
+        let b = [0.0, 0.0, 100.0, 200.0];
+        let cut = [10.0, 0.0, 0.0, 0.0]; // potong atas menurut layar
+        assert_eq!(cropped(b, 0, cut), [0.0, 0.0, 100.0, 190.0]);
+        assert_eq!(cropped(b, 90, cut), [10.0, 0.0, 100.0, 200.0]);
+        assert_eq!(cropped(b, 180, cut), [0.0, 10.0, 100.0, 200.0]);
+        assert_eq!(cropped(b, 270, cut), [0.0, 0.0, 90.0, 200.0]);
     }
 
     #[test]

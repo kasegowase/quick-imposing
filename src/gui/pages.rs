@@ -5,7 +5,7 @@ use crate::pages::{Op, Range};
 
 #[derive(Clone, Copy)]
 pub(super) enum PageAction {
-    InsertFile, InsertBlank, Extract, Replace, Delete, Rotate(i64), Cut, Copy, Paste, Revert,
+    InsertFile, InsertBlank, Extract, Replace, Delete, Rotate(i64), Crop, Cut, Copy, Paste, Revert,
 }
 
 struct Pick {
@@ -18,10 +18,18 @@ struct Pick {
     at: usize,
 }
 
+struct Crop {
+    cut: [f32; 4], // atas, bawah, kiri, kanan (mm)
+    same: bool,
+    all: bool,
+    selected: std::collections::BTreeSet<usize>,
+}
+
 pub(super) struct PageTools {
     pub(super) open: bool,
     clip: Option<PathBuf>, // halaman hasil Cut/Copy
     pick: Option<Pick>,
+    crop: Option<Crop>,
     tab: usize,
     scope: usize, // 0 satu halaman, 1 semua, 2 dari-sampai
     from: usize,
@@ -37,13 +45,14 @@ pub(super) struct PageTools {
 
 impl Default for PageTools {
     fn default() -> Self {
-        Self { pick: None, clip: None, open: false, tab: 0, scope: 0, from: 1, to: 1, parity: 0, copies: 2, collate: true, dest: 0, after: 1, angle: 0, seq: 0 }
+        Self { crop: None, pick: None, clip: None, open: false, tab: 0, scope: 0, from: 1, to: 1, parity: 0, copies: 2, collate: true, dest: 0, after: 1, angle: 0, seq: 0 }
     }
 }
 
 impl PageTools {
     pub(super) fn forget_pick(&mut self) {
         self.pick = None;
+        self.crop = None;
     }
 
     pub(super) fn can_paste(&self) -> bool {
@@ -87,7 +96,7 @@ impl App {
         item(ui, self.t("Ganti halaman...", "Replace pages..."), "", PageAction::Replace, action);
         item(ui, self.t("Hapus halaman", "Delete pages"), "", PageAction::Delete, action);
         ui.separator();
-        ui.add_enabled(false, egui::Button::new(self.t("Crop halaman (nanti)", "Crop pages (soon)")));
+        item(ui, self.t("Crop halaman...", "Crop pages..."), "", PageAction::Crop, action);
         ui.menu_button(self.t("Putar halaman", "Rotate pages"), |ui| {
             highlight(ui, colors);
             for (name, degrees) in [("90° CW", 90), ("180°", 180), ("90° CCW", 270)] {
@@ -122,6 +131,12 @@ impl App {
             PageAction::Delete => self.pages_selected(&selected, None),
             PageAction::Rotate(degrees) => self.pages_selected(&selected, Some(degrees)),
             PageAction::Revert => self.pages_revert(),
+            PageAction::Crop => {
+                if !selected.contains(&self.sheet) {
+                    self.sheet = first;
+                }
+                self.pt.crop = Some(Crop { cut: [0.0; 4], same: true, all: false, selected });
+            }
             PageAction::InsertFile => {
                 if let Some(path) = pick_pages() {
                     self.pages_pick(Default::default(), last + 1, path);
@@ -191,6 +206,88 @@ impl App {
         self.pages_commit(degrees.is_some(), |input, output| {
             crate::pages::apply_list(input, output, selected, degrees)
         });
+    }
+
+    /// Bagian yang akan terbuang, digambar di atas preview selagi angkanya diisi
+    pub(super) fn crop_overlay(&self, ui: &mut egui::Ui, p: &layout::Plan, index: usize, area: Rect) {
+        let Some(crop) = &self.pt.crop else { return };
+        if !self.neutral || !(crop.all || crop.selected.contains(&index)) || self.o.item_w > 0.0 {
+            return;
+        }
+        let (Some(&(w, h)), Some(slot)) = (self.page_sizes.get(index), p.sheets[index].first()) else { return };
+        let (w, h) = (w / crate::MM, h / crate::MM);
+        // halaman utuh berada di tengah kotak potong pada ukuran aslinya
+        let k = area.width() / p.w;
+        let [x, y, tw, th] = slot.trim;
+        let center = pos2(area.left() + (x + tw / 2.0) * k, area.bottom() - (y + th / 2.0) * k);
+        let page = Rect::from_center_size(center, vec2(w, h) * k);
+        let [t, b, l, r] = crop.cut;
+        let keep = Rect::from_min_max(page.min + vec2(l, t) * k, page.max - vec2(r, b) * k);
+        if !keep.is_positive() {
+            return;
+        }
+        let shade = Color32::from_rgba_unmultiplied(220, 40, 40, 90);
+        for part in [
+            Rect::from_min_max(page.min, pos2(page.right(), keep.top())),
+            Rect::from_min_max(pos2(page.left(), keep.bottom()), page.max),
+            Rect::from_min_max(pos2(page.left(), keep.top()), pos2(keep.left(), keep.bottom())),
+            Rect::from_min_max(pos2(keep.right(), keep.top()), pos2(page.right(), keep.bottom())),
+        ] {
+            ui.painter().rect_filled(part, 0.0, shade);
+        }
+        ui.painter().rect_stroke(keep, 0.0, Stroke::new(1.0_f32, Color32::RED));
+    }
+
+    pub(super) fn crop_window(&mut self, ctx: &egui::Context, ct: CardTheme) {
+        let Some(mut crop) = self.pt.crop.take() else { return };
+        let title = self.t("Crop halaman", "Crop pages");
+        let pos = pos2(340.0, 100.0);
+        let (mut open, mut ok) = (true, false);
+        let size = self.page_sizes.get(self.sheet).map(|&(w, h)| (w / crate::MM, h / crate::MM));
+        tool_window(ctx, title, Some("jendela_crop"), WinIcon::Tile, ct, &mut open, 330.0, pos, false, |ui| {
+            card_box(ui, ct, |ui| {
+                card_input_style(ui, ct);
+                card_checkbox(ui, ct, &mut crop.same, self.t("Samakan semua sisi", "Same on all sides"));
+                if crop.same {
+                    let mut all = crop.cut[0];
+                    card_drag_row(ui, ct, self.t("Potong", "Trim"), crop_drag(&mut all));
+                    crop.cut = [all; 4];
+                } else {
+                    let names = [self.t("Atas", "Top"), self.t("Bawah", "Bottom"),
+                        self.t("Kiri", "Left"), self.t("Kanan", "Right")];
+                    for (name, value) in names.into_iter().zip(crop.cut.iter_mut()) {
+                        card_drag_row(ui, ct, name, crop_drag(value));
+                    }
+                }
+                let targets = [self.t("Yang dipilih", "Selected"), self.t("Semua halaman", "All pages")];
+                if let Some(i) = win_seg_idx(ui, ct, usize::from(crop.all), &targets) {
+                    crop.all = i == 1;
+                }
+                if let Some((w, h)) = size {
+                    let [t, b, l, r] = crop.cut;
+                    card_kv_row(ui, ct, self.t("Ukuran", "Size"),
+                        &format!("{w:.1} × {h:.1}  »  {:.1} × {:.1} mm", w - l - r, h - t - b));
+                }
+                if self.o.item_w > 0.0 {
+                    ui.label(egui::RichText::new(self.t("Garis potong tampil kalau Ukuran jadi ikut file.",
+                        "The outline shows when Finished size follows the file.")).size(12.0).color(ct.note));
+                }
+            });
+            ok = go_button(ui, ct, self.t("Potong", "Crop"), true).clicked();
+        });
+        if ok && crop.cut.iter().any(|&v| v > 0.0) {
+            let selected = if crop.all { (0..self.page_sizes.len()).collect() } else { crop.selected.clone() };
+            let cut = crop.cut.map(|v| v * crate::MM);
+            self.pages_commit(true, |input, output| crate::pages::crop(input, output, &selected, cut));
+            // gagal (misal terlalu besar) = jendela tetap terbuka
+            if !self.status.starts_with("OK") {
+                self.pt.crop = Some(crop);
+            }
+        } else if open {
+            self.pt.crop = Some(crop);
+            // garis di preview digambar lebih dulu, jadi perlu satu frame lagi
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 
     /// File lebih dari satu halaman: tanya dulu halaman mana yang diambil
@@ -420,6 +517,10 @@ fn highlight(ui: &mut egui::Ui, (fill, text): (Color32, Color32)) {
         state.weak_bg_fill = fill;
         state.fg_stroke.color = text;
     }
+}
+
+fn crop_drag(value: &mut f32) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).update_while_editing(false).range(0.0..=1000.0).speed(0.1).suffix(" mm")
 }
 
 fn pick_pages() -> Option<PathBuf> {
