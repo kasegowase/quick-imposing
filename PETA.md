@@ -32,12 +32,12 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - AI tidak bisa compile: pengguna yang menjalankan `cargo test`.
 
 ## Status
-- Versi 0.5.0. Tahap 1 pemecahan gui.rs lolos dan di-commit.
+- Versi 0.6.0. Tahap 1 pemecahan gui.rs lolos dan di-commit.
 - Mode Manual: mesin dan menu klik selesai ditulis.
 - Tahap 2 selesai (mod.rs dipecah). Berikutnya: rapikan tampilan, pecah main.rs.
 - Mode awal netral (field neutral di App): preview satu halaman sampai mode dipilih.
-- Mode netral: panel kiri (ukuran jadi, bleed, tanda potong) + Export per halaman (single() di main.rs). Filmstrip netral: blok halaman, klik kanan hapus/putar. Belum di-compile.
-- Menu klik kanan filmstrip: sisipkan, ekstrak, ganti, hapus, putar, cut/copy/paste (gui/pages.rs). Belum di-compile.
-- Sisipkan/Ganti: bisa pilih halaman sumber. Gagal simpan sekarang memunculkan jendela (saved() di gui/preview.rs). Belum di-compile.
-- Mirror: opsi Potong tepi file (--edge, mm): tepi dipotong, sisanya diperbesar, baru dicermin. Belum di-compile.
-- Crop halaman (menu filmstrip): hanya mengubah batas halaman, crop() di pages.rs. Belum di-compile.
+- Mode netral: panel kiri (ukuran jadi, bleed, tanda potong) + Export per halaman (single() di main.rs). Filmstrip netral: blok halaman, klik kanan hapus/putar.
+- Menu klik kanan filmstrip: sisipkan, ekstrak, ganti, hapus, putar, cut/copy/paste (gui/pages.rs).
+- Sisipkan/Ganti: bisa pilih halaman sumber. Gagal simpan sekarang memunculkan jendela (saved() di gui/preview.rs).
+- Mirror: opsi Potong tepi file (--edge, mm): tepi dipotong, sisanya diperbesar, baru dicermin.
+- Crop halaman (menu filmstrip): hanya mengubah batas halaman, crop() di pages.rs.
