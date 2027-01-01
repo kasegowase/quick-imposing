@@ -1,6 +1,7 @@
 //! Jendela Data merge: muat CSV, atur field, geser di preview
 
 use super::*;
+use crate::barcode::{self, Symbology};
 use crate::ticket::{self as engine, Field, Folder, Kind, Rata, Ticket};
 use std::sync::Arc;
 use crate::fonts;
@@ -23,12 +24,20 @@ impl App {
         let neutral = self.neutral;
         let (mut load, mut go_single, mut do_use, mut do_back, mut do_export) = (false, false, false, false, false);
         let mut pick_folder = false;
+        let (mut save_cfg, mut load_cfg) = (false, false);
 
         card_box(ui, ct, |ui| {
             card_h3(ui, ct, title);
             card_input_style(ui, ct);
             if card_sec_button(ui, ct, t("Muat CSV...", "Load CSV...")).clicked() {
                 load = true;
+            }
+            if self.ticket.is_some() && !applied {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    save_cfg = card_sec_button(ui, ct, t("Simpan susunan", "Save layout")).clicked();
+                    load_cfg = card_sec_button(ui, ct, t("Muat susunan", "Load layout")).clicked();
+                });
             }
             let Some(ticket) = self.ticket.as_mut() else {
                 ui.label(egui::RichText::new(t("Baris pertama CSV = nama kolom.", "The first CSV row holds column names."))
@@ -118,7 +127,29 @@ impl App {
                     });
                     ui.end_row();
 
-                    if f.kind != Kind::Teks {
+                    if f.kind == Kind::Barcode {
+                        ui.label(t("Tipe", "Symbology"));
+                        let current = barcode::ALL.iter().find(|c| c.0 == f.code).map_or("", |c| c.1);
+                        egui::ComboBox::from_id_salt(("tipe_barcode", i)).selected_text(current).width(140.0)
+                            .show_ui(ui, |ui| {
+                                for (code, name, _) in barcode::ALL {
+                                    if ui.selectable_label(f.code == code, name).clicked() && f.code != code {
+                                        f.code = code;
+                                        if code == Symbology::Qr {
+                                            (f.w, f.label) = (f.w.min(20.0), false);
+                                        }
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                    }
+
+                    if f.is_qr() {
+                        ui.label(t("Ukuran", "Size"));
+                        ui.add(egui::DragValue::new(&mut f.w).speed(0.2).range(5.0..=200.0)
+                            .prefix(t("Sisi ", "Side ")).suffix(" mm"));
+                        ui.end_row();
+                    } else if f.kind != Kind::Teks {
                         ui.label(t("Ukuran", "Size"));
                         ui.horizontal(|ui| {
                             let (w, h) = (f.w, f.h);
@@ -135,9 +166,11 @@ impl App {
                         ui.end_row();
                     }
 
-                    ui.label("");
-                    card_checkbox(ui, ct, &mut f.lock, t("Proporsional", "Keep ratio"));
-                    ui.end_row();
+                    if !f.is_qr() {
+                        ui.label("");
+                        card_checkbox(ui, ct, &mut f.lock, t("Proporsional", "Keep ratio"));
+                        ui.end_row();
+                    }
 
                     if f.kind == Kind::Barcode {
                         ui.label("");
@@ -237,7 +270,7 @@ impl App {
                 ui.label(egui::RichText::new(format!("{msg}: {} ({})", lost.len(), list.join(", "))).size(12.0).color(ct.ac));
             }
             if thin.is_some_and(|m| m < 0.25) {
-                ui.label(egui::RichText::new(t("Garis barcode terlalu tipis, lebarkan.", "Bars are too thin, make it wider."))
+                ui.label(egui::RichText::new(t("Barcode terlalu rapat, besarkan.", "Barcode is too dense, make it bigger."))
                     .size(12.0).color(ct.ac));
             }
         });
@@ -265,6 +298,12 @@ impl App {
         }
         if load {
             self.load_csv();
+        }
+        if save_cfg {
+            self.save_merge_layout();
+        }
+        if load_cfg {
+            self.load_merge_layout();
         }
         if pick_folder {
             if let (Some(dir), Some(ticket)) = (rfd::FileDialog::new().pick_folder(), self.ticket.as_mut()) {
@@ -333,6 +372,66 @@ impl App {
                 self.status.clear();
             }
             Err(e) => self.alert = Some(e),
+        }
+    }
+
+    fn save_merge_layout(&mut self) {
+        let Some(&(w, h)) = self.page_sizes.first() else { return };
+        let Some(ticket) = self.ticket.as_ref() else { return };
+        let dialog = rfd::FileDialog::new().add_filter("Susunan Data merge", &["qimerge"]).set_file_name("susunan.qimerge");
+        let Some(mut path) = dialog.save_file() else { return };
+        path.set_extension("qimerge");
+        match std::fs::write(&path, ticket.to_file((w / MM, h / MM))) {
+            Ok(()) => self.status = if self.en { "Layout saved" } else { "Susunan disimpan" }.into(),
+            Err(e) => {
+                let msg = if self.en { "Could not save the layout." } else { "Susunan gagal disimpan." };
+                self.alert = Some(format!("{msg}\n{}\n\n{e}", path.display()));
+            }
+        }
+    }
+
+    fn load_merge_layout(&mut self) {
+        let Some(&(w, h)) = self.page_sizes.first() else { return };
+        if self.ticket.is_none() {
+            return;
+        }
+        let dialog = rfd::FileDialog::new().add_filter("Susunan Data merge", &["qimerge"]);
+        let Some(path) = dialog.pick_file() else { return };
+        let en = self.en;
+        let list = &mut self.font_list;
+        let Some(ticket) = self.ticket.as_mut() else { return };
+        // daftar font sistem baru dibaca kalau susunannya memakai font sistem
+        let find = |name: &str| {
+            let entry = list.get_or_insert_with(fonts::list).iter().find(|e| e.name == name)?;
+            fonts::load(entry).ok().map(Arc::new)
+        };
+        let result = std::fs::read_to_string(&path).map_err(|e| e.to_string())
+            .and_then(|text| ticket.apply_file(&text, (w / MM, h / MM), find).map_err(|e| e.to_string()));
+        let got = match result {
+            Ok(got) => got,
+            Err(e) => {
+                let msg = if en { "Could not load the layout." } else { "Susunan gagal dimuat." };
+                self.alert = Some(format!("{msg}\n\n{e}"));
+                return;
+            }
+        };
+        self.font_pick = None;
+        self.status = if en { "Layout loaded" } else { "Susunan dimuat" }.into();
+        let mut notes = Vec::new();
+        let mut note = |id: &str, english: &str, names: &[String]| {
+            if !names.is_empty() {
+                notes.push(format!("{}: {}", if en { english } else { id }, names.join(", ")));
+            }
+        };
+        note("Kolom CSV yang tidak ada di susunan (tidak diubah)", "CSV columns not in the layout (unchanged)", &got.untouched);
+        note("Kolom susunan yang tidak ada di CSV", "Layout columns not in the CSV", &got.unused);
+        note("Font tidak ditemukan, diganti Helvetica", "Fonts not found, replaced with Helvetica", &got.fonts);
+        if let Some((sw, sh)) = got.size {
+            let msg = if en { "Design size differs, check the positions" } else { "Ukuran desain beda, cek posisinya" };
+            notes.push(format!("{msg}: {sw:.1} x {sh:.1} mm → {:.1} x {:.1} mm", w / MM, h / MM));
+        }
+        if !notes.is_empty() {
+            self.alert = Some(notes.join("\n\n"));
         }
     }
 
@@ -406,7 +505,12 @@ impl App {
 fn resize(f: &mut Field, (bw, bh): (f32, f32), (dx, dy): (f32, f32)) {
     // saat terkunci, gerakan mouse diproyeksikan ke diagonal kotak
     let k = 1.0 + (dx * bw + dy * bh) / (bw * bw + bh * bh).max(0.01);
-    if f.kind != Kind::Teks {
+    if f.is_qr() {
+        let side = (f.w * k).clamp(5.0, 200.0);
+        f.x += (side - f.w) * f.rata.part();
+        f.y += side - f.w;
+        f.w = side;
+    } else if f.kind != Kind::Teks {
         let (w, h) = if f.lock { (f.w * k, f.h * k) } else { (f.w + dx, f.h + dy) };
         let (w, h) = (w.clamp(5.0, 300.0), h.clamp(3.0, 200.0));
         f.x += (w - f.w) * f.rata.part();

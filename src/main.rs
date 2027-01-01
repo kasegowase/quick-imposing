@@ -9,6 +9,7 @@ mod tile;
 mod stick;
 mod ticket;
 mod code128;
+mod barcode;
 mod fonts;
 mod units;
 mod layout;

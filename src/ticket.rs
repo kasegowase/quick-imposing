@@ -1,10 +1,11 @@
 //! Data merge: satu desain + data CSV = satu halaman per baris
-use crate::code128;
+use crate::barcode::{self, Shape, Symbology};
 use crate::fonts::SysFont;
 use crate::images::{is_image, jpeg_info};
 use crate::{open_doc, to_xobject, write, Res, Sheet, MM};
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType};
 use lopdf::{dictionary, Dictionary, Object, ObjectId, Stream};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -90,6 +91,7 @@ pub struct Field {
     pub lock: bool,   // ukuran diubah proporsional
     pub stretch: f32, // lebar huruf, 1.0 = asli
     pub kind: Kind,
+    pub code: Symbology, // jenis barcode
     pub w: f32,      // lebar barcode atau foto (mm)
     pub h: f32,      // tinggi (mm); y = tepi bawah
     pub label: bool, // isi ditulis di bawah barcode
@@ -110,7 +112,7 @@ impl Ticket {
             let kept = old.and_then(|o| o.table.head.iter().position(|n| n == name).map(|i| o.fields[i].clone()));
             kept.unwrap_or_else(|| {
                 let text = Field { on: true, x: w / 2.0, y: 0.0, size: 10.0, font: 0, custom: None, rata: Rata::Tengah, lock: true,
-                    stretch: 1.0, kind: Kind::Teks, w: (w * 0.6).min(40.0), h: 10.0, label: true };
+                    stretch: 1.0, kind: Kind::Teks, code: Symbology::Code128, w: (w * 0.6).min(40.0), h: 10.0, label: true };
                 if name.eq_ignore_ascii_case("foto") {
                     return Field { kind: Kind::Foto, x: w * 0.18, y: h - 4.0, w: 20.0, h: 25.0, ..text };
                 }
@@ -138,7 +140,13 @@ impl Ticket {
         let line = f.size / MM;
         let (wide, top, tall) = if f.kind != Kind::Teks {
             let extra = if f.kind == Kind::Barcode && f.label { line } else { 0.0 };
-            (f.w, f.y - f.h, f.h + extra)
+            if f.is_qr() {
+                // QR selalu kotak; teksnya diberi jarak sebesar ruang kosong
+                let gap = if f.label { f.w * QR_GAP } else { 0.0 };
+                (f.w, f.y - f.w, f.w + extra + gap)
+            } else {
+                (f.w, f.y - f.h, f.h + extra)
+            }
         } else {
             let wide = f.width(&self.value(row, col)) * line * f.stretch;
             (wide.max(line), f.y - line * 0.8, line)
@@ -169,8 +177,8 @@ impl Ticket {
                 if text.is_empty() {
                     continue;
                 }
-                match code128::bars(&text) {
-                    Some((_, modules)) => {
+                match barcode::modules(f.code, &text) {
+                    Some(modules) => {
                         let m = f.w / modules as f32;
                         thin = Some(thin.map_or(m, |t| t.min(m)));
                     }
@@ -184,7 +192,127 @@ impl Ticket {
     }
 }
 
+/// Hasil memuat susunan: hal-hal yang perlu diberitahukan ke pengguna
+#[derive(Default, Debug)]
+pub struct Loaded {
+    pub matched: usize,
+    pub untouched: Vec<String>,   // kolom CSV yang tidak ada di susunan
+    pub unused: Vec<String>,      // kolom susunan yang tidak ada di CSV
+    pub fonts: Vec<String>,       // font sistem yang tidak ketemu
+    pub size: Option<(f32, f32)>, // ukuran desain waktu disimpan, kalau beda
+}
+
+const KINDS: [(Kind, &str); 3] = [(Kind::Teks, "teks"), (Kind::Barcode, "barcode"), (Kind::Foto, "foto")];
+const RATAS: [(Rata, &str); 3] = [(Rata::Kiri, "kiri"), (Rata::Tengah, "tengah"), (Rata::Kanan, "kanan")];
+
+fn key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+impl Ticket {
+    /// Isi file `.qimerge`: setelan tiap kolom, tanpa data CSV. `(w, h)` = ukuran desain dalam mm.
+    pub fn to_file(&self, (w, h): (f32, f32)) -> String {
+        let fields: Vec<Value> = self.table.head.iter().zip(&self.fields).map(|(name, f)| json!({
+            "name": name,
+            "on": f.on,
+            "kind": KINDS.iter().find(|k| k.0 == f.kind).map(|k| k.1),
+            "symbology": barcode::ALL.iter().find(|c| c.0 == f.code).map(|c| c.2),
+            "x": f.x,
+            "y": f.y,
+            "w": f.w,
+            "h": f.h,
+            "size": f.size,
+            "font": f.font,
+            "system_font": f.custom.as_ref().map(|c| c.name.as_str()),
+            "align": RATAS.iter().find(|r| r.0 == f.rata).map(|r| r.1),
+            "lock": f.lock,
+            "stretch": f.stretch,
+            "label": f.label,
+        })).collect();
+        format!("{:#}", json!({ "qimerge": 1, "width": w, "height": h, "fields": fields }))
+    }
+
+    /// Terapkan susunan ke kolom yang namanya sama. Kalau gagal, tidak ada yang berubah.
+    pub fn apply_file(
+        &mut self,
+        text: &str,
+        (w, h): (f32, f32),
+        mut find_font: impl FnMut(&str) -> Option<Arc<SysFont>>,
+    ) -> Res<Loaded> {
+        let root: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|_| "ini bukan file susunan Data merge")?;
+        if root["qimerge"].as_u64() != Some(1) {
+            return Err("ini bukan file susunan Data merge, atau dari versi yang lebih baru".into());
+        }
+        let saved = root["fields"].as_array().ok_or("file susunan rusak")?;
+        let mut used = vec![false; saved.len()];
+        let mut out = Loaded::default();
+        let mut fields = self.fields.clone();
+        for (name, f) in self.table.head.iter().zip(fields.iter_mut()) {
+            let found = (0..saved.len())
+                .find(|&i| !used[i] && saved[i]["name"].as_str().is_some_and(|n| key(n) == key(name)));
+            let Some(i) = found else {
+                out.untouched.push(name.clone());
+                continue;
+            };
+            used[i] = true;
+            out.matched += 1;
+            let v = &saved[i];
+            let num = |id: &str, old: f32| v[id].as_f64().map(|n| n as f32).filter(|n| n.is_finite()).unwrap_or(old);
+            let flag = |id: &str, old: bool| v[id].as_bool().unwrap_or(old);
+            f.on = flag("on", f.on);
+            f.lock = flag("lock", f.lock);
+            f.label = flag("label", f.label);
+            f.x = num("x", f.x);
+            f.y = num("y", f.y);
+            f.w = num("w", f.w).clamp(5.0, 300.0);
+            f.h = num("h", f.h).clamp(3.0, 200.0);
+            f.size = num("size", f.size).clamp(3.0, 200.0);
+            f.stretch = num("stretch", f.stretch).clamp(0.2, 5.0);
+            if let Some(k) = KINDS.iter().find(|k| v["kind"].as_str() == Some(k.1)) {
+                f.kind = k.0;
+            }
+            // file lama belum menyimpan jenis barcode: Code 128
+            f.code = barcode::ALL.iter().find(|c| v["symbology"].as_str() == Some(c.2))
+                .map_or(Symbology::Code128, |c| c.0);
+            if let Some(r) = RATAS.iter().find(|r| v["align"].as_str() == Some(r.1)) {
+                f.rata = r.0;
+            }
+            f.font = v["font"].as_u64().map_or(f.font, |n| n as usize).min(FONTS.len() - 1);
+            f.custom = None;
+            if let Some(font) = v["system_font"].as_str() {
+                f.custom = find_font(font);
+                if f.custom.is_none() {
+                    f.font = 0;
+                    if !out.fonts.iter().any(|n| n == font) {
+                        out.fonts.push(font.to_string());
+                    }
+                }
+            }
+        }
+        if out.matched == 0 {
+            return Err("tidak ada nama kolom yang cocok dengan CSV ini".into());
+        }
+        out.unused = saved.iter().zip(&used).filter(|p| !*p.1)
+            .filter_map(|(v, _)| v["name"].as_str().map(String::from))
+            .collect();
+        let size = (root["width"].as_f64().unwrap_or(0.0) as f32, root["height"].as_f64().unwrap_or(0.0) as f32);
+        if size.0 > 0.0 && size.1 > 0.0 && ((size.0 - w).abs() > 0.5 || (size.1 - h).abs() > 0.5) {
+            out.size = Some(size);
+        }
+        self.fields = fields;
+        Ok(out)
+    }
+}
+
+/// Jarak teks di bawah QR, sebagai bagian dari sisinya
+const QR_GAP: f32 = 0.2;
+
 impl Field {
+    pub fn is_qr(&self) -> bool {
+        self.kind == Kind::Barcode && self.code == Symbology::Qr
+    }
+
     /// Lebar teks dalam em, sesuai font yang dipilih
     pub fn width(&self, text: &str) -> f32 {
         match &self.custom {
@@ -451,21 +579,45 @@ pub fn export(design: &str, output: &str, t: &Ticket, only: Option<usize>) -> Re
                 ops += &show(&text, &font, f.size, f.stretch, left, y);
                 continue;
             }
-            let Some((bars, modules)) = code128::bars(&text) else { continue };
-            let module = wide / modules as f32;
-            let (quiet, tall) = (module * 10.0, f.h * MM);
-            let drop = if f.label { f.size } else { 1.0 };
-            // alas putih dengan ruang kosong 10 modul supaya bisa discan
+            let Some(code) = barcode::encode(f.code, &text) else { continue };
+            let module = wide / code.modules as f32;
+            let quiet = module * code.quiet as f32;
+            let (tall, gap) = if f.is_qr() { (wide, wide * QR_GAP) } else { (f.h * MM, 0.0) };
+            let drop = match (f.label, f.is_qr()) {
+                (true, _) => f.size + gap,
+                (false, true) => quiet,
+                (false, false) => 1.0,
+            };
+            let above = if f.is_qr() { quiet } else { 1.0 };
+            // alas putih dengan ruang kosong supaya bisa discan
             ops += &format!("0 0 0 0 k {} {} {} {} re f\n",
-                left - quiet, y - drop, wide + 2.0 * quiet, tall + drop + 1.0);
+                left - quiet, y - drop, wide + 2.0 * quiet, tall + drop + above);
             ops += "0 0 0 1 k\n";
-            for (at, n) in bars {
-                ops += &format!("{} {y} {} {tall} re\n", left + at as f32 * module, n as f32 * module);
+            match &code.shape {
+                Shape::Bars(bars) => {
+                    for &(at, n) in bars {
+                        ops += &format!("{} {y} {} {tall} re\n", left + at as f32 * module, n as f32 * module);
+                    }
+                }
+                Shape::Matrix(dots) => {
+                    // kotak hitam bersebelahan digabung supaya tidak ada garis rambut
+                    for (r, line) in dots.chunks(code.modules as usize).enumerate() {
+                        let low = y + tall - (r + 1) as f32 * module;
+                        let mut c = 0;
+                        while c < line.len() {
+                            let run = line[c..].iter().take_while(|&&d| d).count();
+                            if run > 0 {
+                                ops += &format!("{} {low} {} {module} re\n", left + c as f32 * module, run as f32 * module);
+                            }
+                            c += run.max(1);
+                        }
+                    }
+                }
             }
             ops += "f\n";
             if f.label {
-                let x = left + (wide - f.width(&text) * f.size) / 2.0;
-                ops += &show(&text, &font, f.size, 1.0, x, y - f.size * 0.85);
+                let x = left + (wide - f.width(&code.label) * f.size) / 2.0;
+                ops += &show(&code.label, &font, f.size, 1.0, x, y - gap - f.size * 0.85);
             }
         }
         // teks dibungkus sendiri supaya font-nya tidak bentrok dengan punya desain
@@ -547,5 +699,88 @@ mod tests {
         export(&design.to_string_lossy(), &out.to_string_lossy(), &t, None).unwrap();
         assert_eq!(lopdf::Document::load(&out).unwrap().get_pages().len(), 3);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod susunan_tests {
+    use super::*;
+
+    fn ticket(csv: &str) -> Ticket {
+        Ticket::new(parse(csv.as_bytes()).unwrap(), (90.0, 55.0), None)
+    }
+
+    #[test]
+    fn semua_jenis_barcode_bisa_diexport() {
+        let dir = std::env::temp_dir().join(format!("qi-barcode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (design, out) = (dir.join("desain.pdf"), dir.join("hasil.pdf"));
+        let blank = Sheet { size: Some((243.0, 153.0)), ..Default::default() };
+        write(lopdf::Document::with_version("1.5"), vec![blank], 0.0, 0.0, &design.to_string_lossy()).unwrap();
+        let mut t = ticket("a,b,c,d\nhalo,400638133393,ABC-1,x1");
+        let codes = [Symbology::Qr, Symbology::Ean13, Symbology::Code39, Symbology::Code128];
+        for (f, code) in t.fields.iter_mut().zip(codes) {
+            (f.kind, f.code) = (Kind::Barcode, code);
+        }
+        assert!(t.check().0.is_empty());
+        export(&design.to_string_lossy(), &out.to_string_lossy(), &t, None).unwrap();
+        assert_eq!(lopdf::Document::load(&out).unwrap().get_pages().len(), 1);
+        t.fields[1].code = Symbology::Code39;
+        t.fields[2].code = Symbology::Ean13;
+        assert_eq!(t.check().0, vec![1]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn simpan_lalu_muat_sama_walau_urutan_kolom_beda() {
+        let mut a = ticket("nama,kode,foto\nAni,A1,a.jpg");
+        a.fields[0] = Field { x: 12.3, y: 8.7, size: 14.5, font: 1, rata: Rata::Kiri, lock: false, stretch: 1.4, ..a.fields[0].clone() };
+        a.fields[1] = Field { kind: Kind::Barcode, code: Symbology::Ean13, w: 33.0, h: 9.0, label: false, ..a.fields[1].clone() };
+        a.fields[2].on = false;
+        let mut b = ticket("Foto,Nama,KODE\nb.jpg,Budi,B2");
+        let got = b.apply_file(&a.to_file((90.0, 55.0)), (90.0, 55.0), |_| None).unwrap();
+        assert!(b.fields[0] == a.fields[2] && b.fields[1] == a.fields[0] && b.fields[2] == a.fields[1]);
+        assert_eq!(got.matched, 3);
+        assert!(got.untouched.is_empty() && got.unused.is_empty() && got.fonts.is_empty() && got.size.is_none());
+    }
+
+    #[test]
+    fn kolom_tidak_cocok_dan_ukuran_beda_dilaporkan() {
+        let a = ticket("nama,kelas\nAni,7");
+        let mut b = ticket("nama,alamat\nBudi,Jalan");
+        let before = b.fields[1].clone();
+        let got = b.apply_file(&a.to_file((90.0, 55.0)), (100.0, 70.0), |_| None).unwrap();
+        assert_eq!(got.untouched, ["alamat"]);
+        assert_eq!(got.unused, ["kelas"]);
+        assert_eq!(got.size, Some((90.0, 55.0)));
+        assert!(b.fields[1] == before);
+    }
+
+    #[test]
+    fn font_sistem_dimuat_atau_diganti_helvetica() {
+        let mut a = ticket("nama\nAni");
+        a.fields[0].custom = Some(Arc::new(SysFont::dummy(true)));
+        let file = a.to_file((90.0, 55.0));
+
+        let mut b = ticket("nama\nBudi");
+        b.apply_file(&file, (90.0, 55.0), |n| (n == "Uji").then(|| Arc::new(SysFont::dummy(true)))).unwrap();
+        assert!(b.fields[0] == a.fields[0]);
+
+        let mut c = ticket("nama\nCici");
+        c.fields[0].font = 2;
+        let got = c.apply_file(&file, (90.0, 55.0), |_| None).unwrap();
+        assert_eq!(got.fonts, ["Uji"]);
+        assert!(c.fields[0].custom.is_none() && c.fields[0].font == 0);
+    }
+
+    #[test]
+    fn file_salah_ditolak_tanpa_mengubah_susunan() {
+        let mut b = ticket("nama\nBudi");
+        let before = b.fields.clone();
+        let other = ticket("lain\nx").to_file((90.0, 55.0));
+        for text in ["bukan json", "{}", "{\"qimerge\":2,\"fields\":[]}", other.as_str()] {
+            assert!(b.apply_file(text, (90.0, 55.0), |_| None).is_err());
+        }
+        assert!(b.fields == before);
     }
 }

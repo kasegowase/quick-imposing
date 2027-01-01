@@ -9,6 +9,9 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - units.rs: mm/cm/inch / update.rs: update otomatis
 - manual.rs: mesin mode Manual (isi mata, putar, cermin)
 - gui/manual.rs: menu klik mata, susunan semu mode netral
+- ticket.rs: mesin Data merge (CSV, teks, barcode, foto, satu halaman per baris)
+- barcode.rs: jenis barcode (QR, EAN-13, Code 39) / code128.rs: Code 128 / fonts.rs: font sistem TTF
+- gui/ticket.rs: jendela Data merge, kotak geser/resize di preview
 - pages.rs: operasi halaman PDF (gandakan, pindah, hapus, putar, sisip, ekstrak, crop)
 - gui/pages.rs: jendela Page tools, menu klik kanan filmstrip, pilih halaman, crop
 
@@ -33,15 +36,28 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - Perubahan tampilan tidak boleh mengubah logika imposisi/export.
 - AI tidak bisa compile: pengguna yang menjalankan `cargo test`.
 
-## Status (31 Des 2026)
-- Rilis terakhir yang sukses: v0.6.0. Perintah rilis v0.6.1 (mirror potong tepi) sudah diberikan, hasilnya belum dicek: `gh release view v0.6.1`.
-- Sudah ada: mode Manual, mode netral + export per halaman, Page tools, menu filmstrip, crop, mirror "Potong tepi file", pesan gagal simpan.
+## Status (2 Jan 2027)
+- v0.9.0 siap dirilis. v0.8.0 rilis terakhir (tiga file: zip Windows, AppImage, update exe).
+- Sudah ada: mode Manual + simpan/muat susunan (.qimanual), mode netral, Page tools, menu klik kanan gaya kartu, jendela tool bisa ditarik ukurannya, contoh nomor di preview utama.
+- Data merge (menu Tools sendiri): CSV, teks, barcode, foto, font sistem, geser/resize pakai mouse.
+- Baru di 0.9.0: simpan/muat susunan field (.qimerge, JSON), barcode QR / EAN-13 / Code 39. Sudah dites aman.
+- Update otomatis sudah dites aman.
+- Jendela Nomor & teks: tab Halaman dan Ujung kertas saja.
+
+## Catatan teknis
+- widgets.rs tool_window: jangan panggil fungsi Context lain di dalam ctx.data_mut (freeze).
+- Preview berisi contoh nomor/data (preview_sample) tidak boleh diexport.
+- Data merge: desain harus 1 halaman; geser cuma di tampilan satu halaman.
+- Foto: potong tengah, 300 dpi, JPEG RGB (CMYK ikut jadi RGB).
+- Font: cuma .ttf, WinAnsi (huruf Latin), ditanam utuh kalau lisensi mengizinkan.
+- EAN-13: 12 digit (angka cek dihitung) atau 13 (diverifikasi). QR selalu kotak (sisi = w).
+- barcode::modules menyimpan hasil hitungan karena Ticket::check dipanggil tiap frame.
 
 ## Mirror "Potong tepi file" (main.rs, fn place)
-- Tepi dipotong, sisanya ditarik ke ukuran asal (tidak proporsional), lalu dicermin di garis potong.
-- Dua lapis: alas bertumpuk 0,5 pt menutup celah, di atasnya cermin persis. Jangan digabung: dulu muncul garis putih / cermin tidak pas.
+- Tepi dipotong, sisanya ditarik ke ukuran asal, lalu dicermin di garis potong.
+- Dua lapis (alas bertumpuk 0,5 pt + cermin persis). Jangan digabung.
 
 ## Belum
-- Tes Potong tepi ke banyak file (melintang, diputar, ukuran campur, teks mepet pinggir).
-- Tes di Windows: Export menimpa file yang sedang dibuka Acrobat harus memunculkan jendela gagal.
-- Kalau mau: pecah main.rs, rapikan tampilan, crop dengan geser mouse.
+- Tes Potong tepi (melintang, diputar, ukuran campur, teks mepet pinggir).
+- Data merge: font .otf/.ttc, kartu bolak-balik.
+- Kalau mau: pecah main.rs, crop geser mouse.
