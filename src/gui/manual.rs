@@ -1,7 +1,7 @@
 //! Mode Manual di tampilan: klik mata di preview, atur halaman, putar, dan cermin
 
 use super::*;
-use crate::manual::{ManualState, SlotOverride};
+use crate::manual::{Fit, ManualState, SlotOverride};
 
 impl App {
     fn base_plan(&self) -> Result<layout::Plan, &'static str> {
@@ -259,6 +259,7 @@ impl App {
         let mut ov = before;
         let mut mirror_sheet = self.manual.mirrored(n);
         let (mut open, mut reset, mut sheet_changed) = (true, false, false);
+        let panel_fit = if self.o.stretch { Fit::Tarik } else { Fit::Muat };
         let title = format!("{} {} · {} {}", self.t("Lembar", "Sheet"), n + 1, self.t("mata", "slot"), k + 1);
         let ct = CardTheme::from_index(self.theme);
         tool_window(ctx, &title, Some("jendela_mata"), WinIcon::Tile, ct, &mut open, 300.0, pos, |ui| {
@@ -283,10 +284,28 @@ impl App {
             });
             card_box(ui, ct, |ui| {
                 card_h3(ui, ct, self.t("Putar", "Rotate"));
-                let current = usize::from(ov.rot_deg / 90);
-                if let Some(i) = win_seg_idx(ui, ct, current, &["0°", "90°", "180°", "270°"]) {
-                    ov.rot_deg = [0, 90, 180, 270][i.min(3)];
+                // di tampilan cermin arah putar matriksnya terbalik, jadi tombolnya ditukar
+                let flipped = ov.mirror != mirror_sheet;
+                ui.horizontal_wrapped(|ui| {
+                    let left = card_sec_button(ui, ct, self.t("Putar kiri", "Rotate left")).clicked();
+                    let right = card_sec_button(ui, ct, self.t("Putar kanan", "Rotate right")).clicked();
+                    if left || right {
+                        ov = if right != flipped { ov.rotate_cw() } else { ov.rotate_ccw() };
+                    }
+                });
+                ui.label(self.t("Isi mata", "Fill slot"));
+                let fits = [Fit::Muat, Fit::Potong, Fit::Tarik];
+                let current = fits.iter().position(|&f| f == ov.fit.unwrap_or(panel_fit)).unwrap_or(0);
+                let labels = [self.t("Muat utuh", "Fit"), self.t("Penuhi", "Fill"), self.t("Tarik", "Stretch")];
+                if let Some(i) = win_seg_idx(ui, ct, current, &labels) {
+                    ov.fit = Some(fits[i.min(2)]);
                 }
+                let hint = match fits[current] {
+                    Fit::Muat => self.t("Tidak gepeng, bisa ada sisa putih.", "Keeps shape, may leave white space."),
+                    Fit::Potong => self.t("Tidak gepeng, kelebihannya terpotong.", "Keeps shape, overflow is cut off."),
+                    Fit::Tarik => self.t("Penuh, bisa gepeng.", "Fills the slot, may distort."),
+                };
+                ui.label(egui::RichText::new(hint).size(12.0).color(ct.note));
                 card_checkbox(ui, ct, &mut ov.mirror, self.t("Cermin mata ini", "Mirror this slot"));
                 sheet_changed = card_checkbox(ui, ct, &mut mirror_sheet, self.t("Cermin lembar ini", "Mirror this sheet")).changed();
             });

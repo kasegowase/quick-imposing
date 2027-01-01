@@ -1,11 +1,13 @@
-# Rangkuman Quick Imposing (s.d. 2 Jan 2027, v0.9.0)
+# Rangkuman Quick Imposing (s.d. 2 Jan 2027, v0.9.1)
 
 Baca bareng `PETA.md`.
 
 ## Dikerjakan di chat terakhir
 1. Simpan/muat susunan field Data merge (.qimerge).
 2. Barcode QR, EAN-13, Code 39 (crate qrcode).
-3. Versi dinaikkan ke 0.9.0.
+3. v0.9.0 rilis.
+4. Mode Manual: Putar kiri/kanan dan Isi mata (Muat utuh / Penuhi / Tarik).
+5. Versi dinaikkan ke 0.9.1.
 
 ## Rencana berikutnya (belum ditentukan urutannya)
 - Data merge: font .otf/.ttc, kartu bolak-balik.

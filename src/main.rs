@@ -277,12 +277,12 @@ fn source_trim(p: Page, o: Opts) -> (f32, f32) {
 
 impl Sheet {
     fn place(&mut self, p: Page, t: [f32; 4], clip: [f32; 4], rot: bool, shift: [f32; 2], flip: bool, o: Opts,
-        edit: Option<(u16, bool)>) {
+        edit: Option<(u16, bool, Option<manual::Fit>)>) {
         let b = o.bleed * MM;
         let [x, y, mut w, mut h] = t;
         // putar 90/270: isi dipaskan ke kotak yang sisinya ditukar, jadi mengecil, tidak terpotong
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-        if edit.is_some_and(|(deg, _)| deg % 180 == 90) {
+        if edit.is_some_and(|(deg, ..)| deg % 180 == 90) {
             (w, h) = (h, w);
         }
         let (x, y) = (cx - w / 2.0, cy - h / 2.0);
@@ -297,8 +297,11 @@ impl Sheet {
         } else {
             (w / tw, h / th)
         };
-        if !o.stretch {
-            let k = if grow { sx.max(sy) } else { sx.min(sy) };
+        // mata yang diedit boleh punya cara isi sendiri
+        let fit = edit.and_then(|(.., fit)| fit);
+        let stretch = fit.map_or(o.stretch, |f| f == manual::Fit::Tarik);
+        if !stretch {
+            let k = if grow || fit == Some(manual::Fit::Potong) { sx.max(sy) } else { sx.min(sy) };
             (sx, sy) = (k, k);
         }
         let dx = x + (w - pw * sx) / 2.0;
@@ -317,7 +320,7 @@ impl Sheet {
         // mirror: 8 salinan pantulan di sekeliling halaman, terpotong oleh clip
         // putar 180 derajat di titik tengah kotak potong
         let turn = if flip { format!("-1 0 0 -1 {} {} cm ", 2.0 * x + w, 2.0 * y + h) } else { String::new() };
-        let extra = edit.map_or_else(String::new, |(deg, mirror)| {
+        let extra = edit.map_or_else(String::new, |(deg, mirror, _)| {
             let mut v = manual::ManualState::pdf_transform(x, y, w, h, deg, mirror);
             v[4] += shift[0];
             v[5] += shift[1];
@@ -528,7 +531,7 @@ fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: 
                 };
                 s.place(pages[i], slot.trim.map(|v| v * MM), slot.clip.map(|v| v * MM), p.rot,
                     [sx * MM, sy * MM], slot.flip, o,
-                    ov.map(|v| (v.rot_deg, v.mirror)));
+                    ov.map(|v| (v.rot_deg, v.mirror, v.fit)));
             }
         }
         if o.marks {
@@ -807,7 +810,7 @@ mod tests {
         doc.save(&input).unwrap();
 
         let mut edits = manual::ManualState { sheets: 2, mirror_file: true, ..Default::default() };
-        edits.set(1, 0, manual::SlotOverride { page: Some(0), rot_deg: 90, mirror: false });
+        edits.set(1, 0, manual::SlotOverride { page: Some(0), rot_deg: 90, mirror: false, fit: None });
         let mode = Cli::parse_from(["imposisi", "nup", input.as_str(), output.as_str()]).mode;
         run(mode, None, Some(&edits)).unwrap();
 
@@ -827,6 +830,23 @@ mod tests {
         else { panic!("mode harus Nup") };
         assert_eq!(single_pad(Opts { marks: false, ..o }), 3.0);
         assert_eq!(single_trim(100.0, 200.0, o), (100.0, 200.0));
+    }
+
+    #[test]
+    fn cara_isi_mata_manual() {
+        let Mode::Nup { o, .. } = Cli::parse_from(["imposisi", "nup", "a.pdf", "b.pdf", "--bleed", "0"]).mode
+        else { panic!("mode harus Nup") };
+        for (fit, want) in [
+            (manual::Fit::Muat, "0.5 0 0 0.5 45 20"),
+            (manual::Fit::Potong, "1 0 0 1 20 -30"),
+            (manual::Fit::Tarik, "1 0 0 0.5 20 20"),
+        ] {
+            let mut sheet = Sheet::default();
+            let page = Page { id: (1, 0), w: 100.0, h: 200.0 };
+            sheet.place(page, [20.0, 20.0, 100.0, 100.0], [20.0, 20.0, 120.0, 120.0], false,
+                [0.0, 0.0], false, o, Some((0, false, Some(fit))));
+            assert!(sheet.ops.contains(&format!("{want} cm /P1 Do")), "{}", sheet.ops);
+        }
     }
 
     #[test]

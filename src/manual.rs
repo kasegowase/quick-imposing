@@ -6,6 +6,19 @@ use crate::layout::Slot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+/// Cara isi halaman mengisi mata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// proporsional, seluruh isi kelihatan
+    Muat,
+    /// proporsional, mata penuh, kelebihannya terpotong
+    Potong,
+    /// mata penuh, bentuk boleh berubah
+    Tarik,
+}
+
+const FITS: [(Fit, &str); 3] = [(Fit::Muat, "muat"), (Fit::Potong, "potong"), (Fit::Tarik, "tarik")];
+
 /// Pengaturan satu kotak (slot) pada lembar tertentu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SlotOverride {
@@ -15,6 +28,8 @@ pub struct SlotOverride {
     pub rot_deg: u16,
     /// Cerminkan halaman (horizontal mirror).
     pub mirror: bool,
+    /// `None` = ikut setelan "Proporsional" di panel kiri.
+    pub fit: Option<Fit>,
 }
 
 impl SlotOverride {
@@ -61,6 +76,7 @@ impl ManualState {
                         page: *page,
                         rot_deg: 0,
                         mirror: false,
+                        fit: None,
                     },
                 );
             }
@@ -75,6 +91,7 @@ impl ManualState {
             page: fallback_page,
             rot_deg: 0,
             mirror: false,
+            fit: None,
         })
     }
 
@@ -119,6 +136,7 @@ impl ManualState {
                 page: fallback_page,
                 rot_deg: 0,
                 mirror: false,
+                fit: None,
             },
         );
     }
@@ -170,7 +188,9 @@ impl ManualState {
         }
         for ((s, k), ov) in &self.slots {
             let p = ov.page.map_or_else(|| "-".to_string(), |v| v.to_string());
-            out.push_str(&format!("{s}:{k}={p},{},{}\n", ov.rot_deg % 360, u8::from(ov.mirror)));
+            // kolom ke-4 hanya ada kalau cara isinya dipilih sendiri
+            let fit = FITS.iter().find(|f| Some(f.0) == ov.fit).map_or_else(String::new, |f| format!(",{}", f.1));
+            out.push_str(&format!("{s}:{k}={p},{},{}{fit}\n", ov.rot_deg % 360, u8::from(ov.mirror)));
         }
         out
     }
@@ -208,13 +228,14 @@ impl ManualState {
             let Ok(s) = s_str.parse::<usize>() else { continue };
             let Ok(k) = k_str.parse::<usize>() else { continue };
             let parts: Vec<&str> = rhs.split(',').collect();
-            if parts.len() != 3 {
+            if !(3..=4).contains(&parts.len()) {
                 continue;
             }
             let page = if parts[0] == "-" { None } else { parts[0].parse::<usize>().ok() };
             let rot_deg = parts[1].parse::<u16>().unwrap_or(0) % 360;
             let mirror = parts[2] == "1";
-            st.slots.insert((s, k), SlotOverride { page, rot_deg, mirror });
+            let fit = parts.get(3).and_then(|v| FITS.iter().find(|f| f.1 == *v)).map(|f| f.0);
+            st.slots.insert((s, k), SlotOverride { page, rot_deg, mirror, fit });
             st.sheets = st.sheets.max(s + 1);
         }
         st
@@ -277,7 +298,7 @@ mod tests {
 
     #[test]
     fn rotasi_90_180_270_dan_mirror() {
-        let mut ov = SlotOverride { page: Some(0), rot_deg: 0, mirror: false };
+        let mut ov = SlotOverride { page: Some(0), rot_deg: 0, mirror: false, fit: None };
         ov = ov.rotate_cw();
         assert_eq!(ov.rot_deg, 90);
         ov = ov.rotate_cw();
@@ -315,25 +336,35 @@ mod tests {
     #[test]
     fn file_susunan_utuh_dan_dicek() {
         let mut st = ManualState::default();
-        st.set(0, 1, SlotOverride { page: Some(3), rot_deg: 90, mirror: true });
+        st.set(0, 1, SlotOverride { page: Some(3), rot_deg: 90, mirror: true, fit: None });
         let text = st.to_file(&[vec![Some(0), Some(3)], vec![None, Some(1)]], 4);
         let (back, pages) = ManualState::from_file(&text, 2).unwrap();
         assert_eq!((back.sheets, back.slots.len(), pages), (2, 4, 4));
-        assert_eq!(back.get(0, 1, None), SlotOverride { page: Some(3), rot_deg: 90, mirror: true });
+        assert_eq!(back.get(0, 1, None), SlotOverride { page: Some(3), rot_deg: 90, mirror: true, fit: None });
         assert_eq!(back.get(1, 0, Some(9)).page, None);
         assert_eq!(ManualState::from_file(&text, 4).unwrap_err(), Some(2));
         assert_eq!(ManualState::from_file("halo", 2).unwrap_err(), None);
     }
 
     #[test]
+    fn cara_isi_ikut_tersimpan() {
+        let mut st = ManualState::default();
+        st.set(0, 0, SlotOverride { page: Some(0), fit: Some(Fit::Potong), ..Default::default() });
+        st.set(0, 1, SlotOverride { page: Some(1), ..Default::default() });
+        let back = ManualState::deserialize(&st.serialize());
+        assert_eq!(back.get(0, 0, None).fit, Some(Fit::Potong));
+        assert_eq!(back.get(0, 1, None).fit, None);
+    }
+
+    #[test]
     fn simpan_dan_muat_ulang_state() {
         let mut st = ManualState::default();
         st.seed_from_plan(&[vec![Some(0), None], vec![Some(1), Some(2)]]);
-        st.set(0, 1, SlotOverride { page: Some(5), rot_deg: 180, mirror: true });
+        st.set(0, 1, SlotOverride { page: Some(5), rot_deg: 180, mirror: true, fit: None });
         let raw = st.serialize();
         let back = ManualState::deserialize(&raw);
         assert_eq!(back.sheets, 2);
-        assert_eq!(back.get(0, 1, None), SlotOverride { page: Some(5), rot_deg: 180, mirror: true });
+        assert_eq!(back.get(0, 1, None), SlotOverride { page: Some(5), rot_deg: 180, mirror: true, fit: None });
         assert_eq!(back.get(0, 0, None).page, Some(0));
     }
 }

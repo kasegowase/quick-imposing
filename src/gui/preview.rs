@@ -436,8 +436,9 @@ impl App {
             painter.rect(r, 0.0, Color32::from_rgb(236, 237, 240), Stroke::new(1.0_f32, edge));
             let ov = edits.and_then(|e| e.slots.get(&(index, n)));
             let (deg, slot_mirror) = ov.map_or((0, false), |v| (v.rot_deg, v.mirror));
-            // diputar 90/270: isi mengecil, gambarkan ukurannya
-            if deg % 180 == 90 {
+            // diputar 90/270 dan dimuat utuh: isi mengecil, gambarkan ukurannya
+            let fits = ov.and_then(|v| v.fit).map_or(!self.o.stretch, |f| f == crate::manual::Fit::Muat);
+            if deg % 180 == 90 && fits {
                 let fit = (r.width() / r.height()).min(r.height() / r.width());
                 let inner = Rect::from_center_size(r.center(), vec2(r.height(), r.width()) * fit);
                 painter.rect_stroke(inner, 0.0, Stroke::new(1.0_f32, ink));
@@ -446,15 +447,9 @@ impl App {
             let angle = f32::from(deg).to_radians() * if mirrored { -1.0 } else { 1.0 };
             let size = r.width().min(r.height()) * 0.28;
             page_number(&painter, r.center(), s, size, ink, &self.chosen(), angle);
-            if deg != 0 || mirrored {
-                let mut note = Vec::new();
-                if deg != 0 {
-                    note.push(format!("{deg}°"));
-                }
-                if mirrored {
-                    note.push(self.t("cermin", "mirror").to_string());
-                }
-                painter.text(r.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, note.join(" · "),
+            // arah putar sudah kelihatan dari nomor halamannya
+            if mirrored {
+                painter.text(r.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, self.t("cermin", "mirror"),
                     FontId::proportional((size * 0.4).max(9.0)), ink);
             }
         }

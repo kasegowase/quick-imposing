@@ -37,11 +37,12 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - AI tidak bisa compile: pengguna yang menjalankan `cargo test`.
 
 ## Status (2 Jan 2027)
-- v0.9.0 siap dirilis. v0.8.0 rilis terakhir (tiga file: zip Windows, AppImage, update exe).
+- v0.9.1 siap dirilis. v0.9.0 sudah rilis (tiga file: zip Windows, AppImage, update exe).
 - Sudah ada: mode Manual + simpan/muat susunan (.qimanual), mode netral, Page tools, menu klik kanan gaya kartu, jendela tool bisa ditarik ukurannya, contoh nomor di preview utama.
 - Data merge (menu Tools sendiri): CSV, teks, barcode, foto, font sistem, geser/resize pakai mouse.
 - Baru di 0.9.0: simpan/muat susunan field (.qimerge, JSON), barcode QR / EAN-13 / Code 39. Sudah dites aman.
-- Update otomatis sudah dites aman.
+- Update otomatis dan mirror Potong tepi sudah dites aman.
+- Baru di 0.9.1: mode Manual pakai tombol Putar kiri/kanan (tanpa angka derajat) dan pilihan Isi mata: Muat utuh / Penuhi / Tarik (ikut tersimpan di .qimanual).
 - Jendela Nomor & teks: tab Halaman dan Ujung kertas saja.
 
 ## Catatan teknis
@@ -58,6 +59,5 @@ Kasih file ini ke AI di awal chat baru, plus file yang mau diubah saja.
 - Dua lapis (alas bertumpuk 0,5 pt + cermin persis). Jangan digabung.
 
 ## Belum
-- Tes Potong tepi (melintang, diputar, ukuran campur, teks mepet pinggir).
 - Data merge: font .otf/.ttc, kartu bolak-balik.
 - Kalau mau: pecah main.rs, crop geser mouse.
