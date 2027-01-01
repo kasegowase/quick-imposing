@@ -6,6 +6,8 @@
 
 Aplikasi imposisi PDF untuk percetakan, ditulis dengan Rust.
 
+https://github.com/user-attachments/assets/afd5834c-8739-49db-8567-56a6db66ae12
+
 ## Fitur
 
 - **Susunan:** N-Up, Step & Repeat, Saddle Stitch, Perfect Bound, Cut & Stack
