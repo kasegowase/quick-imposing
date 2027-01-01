@@ -6,6 +6,10 @@
 
 A PDF imposition app for print shops, written in Rust.
 
+
+https://github.com/user-attachments/assets/afd5834c-8739-49db-8567-56a6db66ae12
+
+
 ## Features
 
 - **Layouts:** N-Up, Step & Repeat, Saddle Stitch, Perfect Bound, Cut & Stack
