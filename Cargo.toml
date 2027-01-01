@@ -8,8 +8,10 @@ description = "PDF imposition app for print shops"
 readme = "README.md"
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 lopdf = "=0.34.0"
+fontdb = "0.23"
+ttf-parser = "0.25"
 clap = { version = "4", features = ["derive"] }
 eframe = "=0.29.1"
 rfd = "0.14"

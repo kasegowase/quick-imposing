@@ -3,9 +3,9 @@
 use super::*;
 
 impl App {
-    /// Alat: nomor di halaman, di ujung kertas, atau nomor tiket
+    /// Alat: nomor di halaman atau di ujung kertas
     pub(super) fn number_window(&mut self, ui: &mut egui::Ui, ct: CardTheme) {
-        let names = [self.t("Halaman", "Pages"), self.t("Ujung kertas", "Sheet corner"), self.t("Tiket / nota", "Tickets")];
+        let names = [self.t("Halaman", "Pages"), self.t("Ujung kertas", "Sheet corner")];
         if let Some(i) = win_seg_idx(ui, ct, self.number_tab, &names) {
             self.number_tab = i;
         }
@@ -36,7 +36,7 @@ impl App {
                 });
                 self.dirty |= changed;
             }
-            _ => self.ticket_tab(ui, ct),
+            _ => {}
         }
     }
 
@@ -127,15 +127,5 @@ impl App {
                 }
             }
         }
-    }
-
-    /// Tiket / nota: nanti datanya diambil dari CSV atau Excel
-    pub(super) fn ticket_tab(&mut self, ui: &mut egui::Ui, ct: CardTheme) {
-        let title = self.t("Tiket / nota", "Tickets");
-        let msg = self.t("Segera hadir: isi tiket dari data CSV atau Excel.", "Coming soon: fill tickets from CSV or Excel data.");
-        card_box(ui, ct, |ui| {
-            card_h3(ui, ct, title);
-            ui.label(egui::RichText::new(msg).size(12.5).color(ct.note));
-        });
     }
 }

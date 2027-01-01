@@ -9,6 +9,8 @@ pub(super) enum WinIcon {
     Tile,
     Estimate,
     Number,
+    Data,
+    Pages,
 }
 
 /// Titik sudut poligon kotak dengan sudut membulat (hanya atas atau keempat sudut)
@@ -128,6 +130,21 @@ pub(super) fn draw_win_icon(painter: &egui::Painter, c: egui::Pos2, icon: WinIco
             painter.line_segment([p1, p2], st);
             painter.line_segment([p2, p3], st);
             painter.line_segment([p3, p4], st);
+        }
+        WinIcon::Data => {
+            // tabel: data dari CSV
+            let st = Stroke::new(1.6_f32, color);
+            painter.rect_filled(Rect::from_min_size(c + vec2(-7.0, -6.5), vec2(14.0, 4.0)), 1.0, color);
+            painter.rect_stroke(Rect::from_min_size(c + vec2(-7.0, -6.5), vec2(14.0, 13.0)), 1.5, st);
+            painter.line_segment([c + vec2(-7.0, 2.0), c + vec2(7.0, 2.0)], st);
+            painter.line_segment([c + vec2(-1.5, -2.5), c + vec2(-1.5, 6.5)], st);
+        }
+        WinIcon::Pages => {
+            // dua lembar bertumpuk
+            let st = Stroke::new(1.6_f32, color);
+            painter.line_segment([c + vec2(-6.5, -7.0), c + vec2(2.5, -7.0)], st);
+            painter.line_segment([c + vec2(-6.5, -7.0), c + vec2(-6.5, 3.5)], st);
+            painter.rect_stroke(Rect::from_min_size(c + vec2(-3.0, -3.5), vec2(9.5, 11.0)), 1.5, st);
         }
         WinIcon::Number => {
             let st = Stroke::new(2.0_f32, color);

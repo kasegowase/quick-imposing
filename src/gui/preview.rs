@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Isi contoh yang ditempel ke preview
+enum Sample {
+    Stick(Stick),
+    Ticket(crate::ticket::Ticket, usize),
+}
+
 impl App {
     pub(super) fn preview_panel(&mut self, ctx: &egui::Context, compact: bool) {
         self.size_label(ctx);
@@ -86,11 +92,13 @@ impl App {
         self.status.clear();
         let Some(input) = self.input.clone() else { return };
         let version = self.version;
-        // Contoh nomor: file asli dinomori ke file sementara, lalu itu yang disusun
-        let sample = self.live_stick.clone().map(|stick| {
-            let from = self.numbered_from.clone().unwrap_or_else(|| input.clone());
-            (from, temp_dir().join(format!("contoh-{version}.pdf")), stick)
-        });
+        // Contoh nomor/tiket: dibuat dari file asli ke file sementara, lalu itu yang disusun
+        let sample = self.live_ticket.clone().map(|(t, row)| Sample::Ticket(t, row))
+            .or_else(|| self.live_stick.clone().map(Sample::Stick))
+            .map(|sample| {
+                let from = self.numbered_from.clone().unwrap_or_else(|| input.clone());
+                (from, temp_dir().join(format!("contoh-{version}.pdf")), sample)
+            });
         self.preview_sample = sample.is_some();
         let input = sample.as_ref().map_or(&input, |(_, to, _)| to).to_string_lossy().into_owned();
         let pdf_path = temp_dir().join(format!("preview-{version}.pdf"));
@@ -119,8 +127,13 @@ impl App {
             let result = std::fs::create_dir_all(temp_dir())
                 .map_err(|e| e.to_string())
                 .and_then(|_| match &sample {
-                    Some((from, to, stick)) => stick::export(&from.to_string_lossy(), &to.to_string_lossy(), stick, None)
-                        .map_err(|e| e.to_string()),
+                    Some((from, to, sample)) => {
+                        let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+                        match sample {
+                            Sample::Stick(s) => stick::export(&from, &to, s, None),
+                            Sample::Ticket(t, row) => crate::ticket::export(&from, &to, t, Some(*row)),
+                        }.map_err(|e| e.to_string())
+                    }
                     None => Ok(()),
                 })
                 .and_then(|_| {
@@ -169,8 +182,8 @@ impl App {
         let Some(src_pdf) = self.ready_pdf.clone() else { return };
         if self.preview_sample {
             self.alert = Some(self.t(
-                "Nomor di preview baru contoh. Klik \"Pakai untuk disusun\" dulu, atau tutup jendela Nomor & teks.",
-                "The numbers in the preview are only a sample. Click \"Use for imposing\" first, or close Text & numbers.",
+                "Isi preview baru contoh. Klik \"Pakai untuk disusun\" dulu, atau tutup jendela Nomor & teks.",
+                "The preview only shows a sample. Click \"Use for imposing\" first, or close Text & numbers.",
             ).into());
             return;
         }
@@ -384,6 +397,7 @@ impl App {
         let area = ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(p.w, p.h) * k)).rect;
         self.manual_click(ui, p, index, area, k);
         self.crop_overlay(ui, p, index, area);
+        self.ticket_overlay(ui, index, area, k);
         if !self.numbers || self.neutral {
             return;
         }

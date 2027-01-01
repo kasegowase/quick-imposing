@@ -20,6 +20,7 @@ mod footer;
 mod header;
 mod preview;
 mod number;
+mod ticket;
 mod tools;
 
 use theme::*;
@@ -89,6 +90,7 @@ struct App {
     stick: Stick,
     number_open: bool,
     number_tab: usize,
+    data_open: bool, // jendela Data merge
     sheet_on: bool,
     sheet_stick: Stick,
     numbered_from: Option<PathBuf>, // file asli sebelum diberi nomor
@@ -118,6 +120,14 @@ struct App {
     live_stick: Option<Stick>,    // nomor contoh yang sedang ditampilkan di preview
     applied_stick: Option<Stick>, // setelan nomor yang sudah dipakai ke file
     preview_sample: bool,         // PDF preview berisi nomor contoh, jangan diexport
+    ticket: Option<crate::ticket::Ticket>,
+    ticket_row: usize, // baris CSV yang sedang dilihat
+    live_ticket: Option<(crate::ticket::Ticket, usize)>, // contoh tiket di preview
+    ticket_applied: bool, // file yang sedang disusun hasil tiket
+    font_list: Option<Vec<crate::fonts::Entry>>, // dibaca saat pertama dibutuhkan
+    font_pick: Option<usize>, // kolom yang sedang memilih font sistem
+    font_query: String,
+    ticket_sel: usize, // kolom yang setelannya sedang ditampilkan
     applied_theme: Option<usize>,
     footer_h: [f32; 2], // tinggi isi kartu export dan nav di footer gabungan
 }
@@ -142,7 +152,7 @@ impl App {
             en: saved.contains("en"), theme: saved.split_whitespace().nth(1).and_then(|t| t.parse().ok()).unwrap_or(1).min(4),
             bars: [0.0; 2],
             status: String::new(), dirty: false, ready: false, sheet: 0, both: true, logos: logos(), file_pages: 0, spine: 3.0, qty: 100, waste: 5.0, preset_name: String::new(), presets: list_presets(),
-            confirm_delete: None, tools: false, sizes: [load_sizes("kertas"), load_sizes("jadi")], size_names: Default::default(), updater: crate::update::Updater::new(update_off()), tile_open: false, tile: (0.0, 10.0, 5.0), stick: Stick::default(), number_open: false, number_tab: 0, sheet_on: false,
+            confirm_delete: None, tools: false, sizes: [load_sizes("kertas"), load_sizes("jadi")], size_names: Default::default(), updater: crate::update::Updater::new(update_off()), tile_open: false, tile: (0.0, 10.0, 5.0), stick: Stick::default(), number_open: false, number_tab: 0, data_open: false, sheet_on: false,
             sheet_stick: Stick { anchor: 3, x: 3.0, y: 3.0, size: 8.0, digits: 2, ..Stick::default() },
             numbered_from: None, edited_from: None, pt: Default::default(),
             thumb_width: std::fs::read_to_string(thumb_file()).ok().and_then(|w| w.trim().parse().ok()).unwrap_or(150.0),
@@ -150,6 +160,8 @@ impl App {
             page_sizes: Vec::new(), bleed_status: String::new(), gen_busy: false, gen_tx, gen_rx,
             ready_pdf: None, stale_pdfs: Vec::new(), numbered_tmp: None,
             stamp_seq: 0, live_stick: None, applied_stick: None, preview_sample: false,
+            ticket: None, ticket_row: 0, live_ticket: None, ticket_applied: false,
+            font_list: None, font_pick: None, font_query: String::new(), ticket_sel: 0,
             applied_theme: None,
             footer_h: [49.0, 51.0],
         }
@@ -212,6 +224,7 @@ impl App {
         }
         self.input = None;
         self.numbered_from = None;
+        self.ticket_applied = false;
         self.page_sizes.clear();
         self.bleed_status.clear();
         self.preview_reset();
@@ -539,6 +552,15 @@ impl eframe::App for App {
                 .then(|| self.stick.clone());
             if want != self.live_stick {
                 self.live_stick = want;
+                self.dirty = true;
+            }
+            // Jendela Data merge terbuka di tampilan satu halaman = contoh satu baris data
+            let ready = self.data_open && self.neutral && self.input.is_some()
+                && self.file_pages == 1 && !(self.ticket_applied && self.numbered_from.is_some());
+            let want = self.ticket.clone().filter(|_| ready).map(|t| (t, self.ticket_row));
+            if want != self.live_ticket {
+                self.live_ticket = want;
+                self.sheet = 0;
                 self.dirty = true;
             }
         }

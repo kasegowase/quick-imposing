@@ -36,7 +36,7 @@ impl App {
             self.estimate(ui, ct);
         });
         self.tools = open;
-        let num_w = if self.number_tab == 1 && self.sheet_on { 440.0_f32 } else { 380.0_f32 };
+        let num_w = 460.0_f32;
         let num_pos = pos2(340.0_f32.min((sr.right() - num_w - 20.0).max(12.0)), 90.0);
         let mut open = self.number_open;
         let num_title = if self.en { "Text & numbers" } else { "Nomor & teks" };
@@ -44,8 +44,13 @@ impl App {
             self.number_window(ui, ct);
         });
         self.number_open = open;
+        let mut open = self.data_open;
+        tool_window(ctx, "Data merge", Some("jendela_data"), WinIcon::Data, ct, &mut open, num_w, num_pos, |ui| {
+            self.ticket_tab(ui, ct);
+        });
+        self.data_open = open;
         let mut open = self.pt.open;
-        tool_window(ctx, "Page tools", Some("jendela_halaman"), WinIcon::Tile, ct, &mut open, 360.0, pos2(340.0, 90.0), |ui| {
+        tool_window(ctx, "Page tools", Some("jendela_halaman"), WinIcon::Pages, ct, &mut open, 360.0, pos2(340.0, 90.0), |ui| {
             self.pages_window(ui, ct);
         });
         self.pt.open = open;
@@ -83,27 +88,33 @@ impl App {
                 frame.show(ui, |ui| {
                     ui.set_width(width);
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    if menu_row(ui, "", self.t("Hitungan bahan...", "Paper estimate..."), None) {
+                    if menu_row(ui, WinIcon::Estimate, self.t("Hitungan bahan...", "Paper estimate..."), None) {
                         self.tools = true;
                         self.menu = false;
                     }
-                    if menu_row(ui, "#", self.t("Nomor & teks...", "Text & numbers..."), None) {
+                    if menu_row(ui, WinIcon::Number, self.t("Nomor & teks...", "Text & numbers..."), None) {
                         self.number_open = true;
+                        self.data_open = false;
                         self.menu = false;
                     }
-                    if menu_row(ui, "", "Page tools...", None) {
+                    if menu_row(ui, WinIcon::Data, "Data merge...", None) {
+                        self.data_open = true;
+                        self.number_open = false;
+                        self.menu = false;
+                    }
+                    if menu_row(ui, WinIcon::Pages, "Page tools...", None) {
                         self.pt.open = true;
                         self.menu = false;
                     }
-                    if menu_row(ui, "", "Tile poster...", None) {
+                    if menu_row(ui, WinIcon::Tile, "Tile poster...", None) {
                         self.tile_open = true;
                         self.menu = false;
                     }
-                    if menu_row(ui, "★", "Preset", None) {
+                    if menu_row(ui, WinIcon::Preset, "Preset", None) {
                         self.preset_open = true;
                         self.menu = false;
                     }
-                    if menu_row(ui, "⚙", self.t("Pengaturan", "Settings"), None) {
+                    if menu_row(ui, WinIcon::Settings, self.t("Pengaturan", "Settings"), None) {
                         self.settings_open = true;
                         self.menu = false;
                     }

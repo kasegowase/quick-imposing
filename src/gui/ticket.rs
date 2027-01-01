@@ -1,0 +1,429 @@
+//! Jendela Data merge: muat CSV, atur field, geser di preview
+
+use super::*;
+use crate::ticket::{self as engine, Field, Folder, Kind, Rata, Ticket};
+use std::sync::Arc;
+use crate::fonts;
+
+impl App {
+    pub(super) fn ticket_tab(&mut self, ui: &mut egui::Ui, ct: CardTheme) {
+        let title = "Data merge";
+        let Some(input) = self.input.clone() else {
+            let msg = self.t("Buka file desain dulu", "Open a design file first");
+            res_box(ui, ct, |ui| {
+                ui.label(egui::RichText::new(msg).size(13.5).color(ct.tx));
+            });
+            return;
+        };
+        let applied = self.ticket_applied && self.numbered_from.is_some();
+        // selalu kerjakan desain asli supaya data tidak menumpuk
+        let source = self.numbered_from.clone().unwrap_or_else(|| input.clone());
+        let en = self.en;
+        let t = |id: &'static str, english: &'static str| if en { english } else { id };
+        let neutral = self.neutral;
+        let (mut load, mut go_single, mut do_use, mut do_back, mut do_export) = (false, false, false, false, false);
+        let mut pick_folder = false;
+
+        card_box(ui, ct, |ui| {
+            card_h3(ui, ct, title);
+            card_input_style(ui, ct);
+            if card_sec_button(ui, ct, t("Muat CSV...", "Load CSV...")).clicked() {
+                load = true;
+            }
+            let Some(ticket) = self.ticket.as_mut() else {
+                ui.label(egui::RichText::new(t("Baris pertama CSV = nama kolom.", "The first CSV row holds column names."))
+                    .size(12.0).color(ct.note));
+                return;
+            };
+            let count = ticket.table.rows.len();
+            self.ticket_row = self.ticket_row.min(count - 1);
+            ui.horizontal(|ui| {
+                if ui.button("◀").clicked() {
+                    self.ticket_row = self.ticket_row.saturating_sub(1);
+                }
+                let mut shown = self.ticket_row + 1;
+                if ui.add(egui::DragValue::new(&mut shown).range(1..=count)).changed() {
+                    self.ticket_row = shown - 1;
+                }
+                if ui.button("▶").clicked() {
+                    self.ticket_row = (self.ticket_row + 1).min(count - 1);
+                }
+                ui.label(format!("/ {count}"));
+            });
+            if applied {
+                return;
+            }
+            if !neutral {
+                ui.label(egui::RichText::new(t("Posisi diatur di tampilan satu halaman.", "Positions are set in single-page view."))
+                    .size(12.0).color(ct.note));
+                if card_sec_button(ui, ct, t("Tampilkan satu halaman", "Show single page")).clicked() {
+                    go_single = true;
+                }
+            } else {
+                ui.label(egui::RichText::new(t("Geser kotak di preview; tarik pojoknya untuk ubah ukuran.", "Drag a box in the preview; drag its corner to resize."))
+                    .size(12.0).color(ct.note));
+            }
+            if ticket.fields.iter().any(|f| f.on && f.kind == Kind::Foto) {
+                if card_sec_button(ui, ct, t("Folder foto...", "Photo folder...")).clicked() {
+                    pick_folder = true;
+                }
+                let name = ticket.folder.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let msg = if en { "images" } else { "gambar" };
+                ui.label(egui::RichText::new(format!("{name}: {} {msg}", ticket.folder.len())).size(12.0).color(ct.note));
+            }
+            ui.separator();
+            // daftar ringkas; setelan hanya untuk kolom yang dipilih
+            self.ticket_sel = self.ticket_sel.min(ticket.fields.len().saturating_sub(1));
+            egui::ScrollArea::vertical().id_salt("kolom_tiket").max_height(140.0).auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (i, (name, f)) in ticket.table.head.iter().zip(ticket.fields.iter_mut()).enumerate() {
+                        ui.horizontal(|ui| {
+                            card_checkbox(ui, ct, &mut f.on, "");
+                            if ui.selectable_label(self.ticket_sel == i, name.as_str()).clicked() {
+                                self.ticket_sel = i;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let kind = match f.kind {
+                                    Kind::Teks => t("Teks", "Text"),
+                                    Kind::Barcode => "Barcode",
+                                    Kind::Foto => t("Foto", "Photo"),
+                                };
+                                ui.label(egui::RichText::new(kind).size(12.0).color(ct.note));
+                            });
+                        });
+                    }
+                });
+            ui.separator();
+
+            let i = self.ticket_sel;
+            let Some(f) = ticket.fields.get_mut(i) else { return };
+            if !f.on {
+                ui.label(egui::RichText::new(t("Kolom ini tidak dicetak. Centang untuk memakainya.",
+                    "This column is not printed. Tick it to use it.")).size(12.0).color(ct.note));
+            } else {
+                let has_text = f.kind == Kind::Teks || (f.kind == Kind::Barcode && f.label);
+                egui::Grid::new("setelan_tiket").num_columns(2).spacing(vec2(16.0, 10.0)).show(ui, |ui| {
+                    ui.label(t("Jenis", "Type"));
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut f.kind, Kind::Teks, t("Teks", "Text"));
+                        ui.selectable_value(&mut f.kind, Kind::Barcode, "Barcode");
+                        ui.selectable_value(&mut f.kind, Kind::Foto, t("Foto", "Photo"));
+                    });
+                    ui.end_row();
+
+                    ui.label(t("Posisi", "Position"));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut f.x).speed(0.1).prefix("X ").suffix(" mm"));
+                        ui.add(egui::DragValue::new(&mut f.y).speed(0.1).prefix("Y ").suffix(" mm"));
+                    });
+                    ui.end_row();
+
+                    if f.kind != Kind::Teks {
+                        ui.label(t("Ukuran", "Size"));
+                        ui.horizontal(|ui| {
+                            let (w, h) = (f.w, f.h);
+                            let wide = ui.add(egui::DragValue::new(&mut f.w).speed(0.2).range(5.0..=300.0)
+                                .prefix(t("L ", "W ")).suffix(" mm")).changed();
+                            let tall = ui.add(egui::DragValue::new(&mut f.h).speed(0.2).range(3.0..=200.0)
+                                .prefix(t("T ", "H ")).suffix(" mm")).changed();
+                            if f.lock && wide {
+                                f.h = h * f.w / w;
+                            } else if f.lock && tall {
+                                f.w = w * f.h / h;
+                            }
+                        });
+                        ui.end_row();
+                    }
+
+                    ui.label("");
+                    card_checkbox(ui, ct, &mut f.lock, t("Proporsional", "Keep ratio"));
+                    ui.end_row();
+
+                    if f.kind == Kind::Barcode {
+                        ui.label("");
+                        card_checkbox(ui, ct, &mut f.label, t("Tulis isi di bawah", "Print value below"));
+                        ui.end_row();
+                    }
+
+                    if has_text {
+                        ui.label(t("Huruf", "Font size"));
+                        ui.add(egui::DragValue::new(&mut f.size).speed(0.2).range(3.0..=200.0).suffix(" pt"));
+                        ui.end_row();
+
+                        ui.label("Font");
+                        let current = f.custom.as_ref().map_or(engine::FONTS[f.font], |c| c.name.as_str()).to_string();
+                        egui::ComboBox::from_id_salt(("font_tiket", i)).selected_text(current).width(240.0)
+                            .show_ui(ui, |ui| {
+                                for (n, font) in engine::FONTS.iter().enumerate() {
+                                    if ui.selectable_label(f.custom.is_none() && f.font == n, *font).clicked() {
+                                        (f.font, f.custom) = (n, None);
+                                    }
+                                }
+                                if ui.selectable_label(false, t("Font sistem...", "System fonts...")).clicked() {
+                                    self.font_pick = Some(i);
+                                    self.font_query.clear();
+                                }
+                            });
+                        ui.end_row();
+                    }
+
+                    if f.kind == Kind::Teks && !f.lock {
+                        ui.label(t("Lebar huruf", "Letter width"));
+                        let mut percent = f.stretch * 100.0;
+                        if ui.add(egui::DragValue::new(&mut percent).range(20.0..=500.0).suffix("%")).changed() {
+                            f.stretch = percent / 100.0;
+                        }
+                        ui.end_row();
+                    }
+
+                    ui.label(t("Rata", "Align"));
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut f.rata, Rata::Kiri, t("Kiri", "Left"));
+                        ui.selectable_value(&mut f.rata, Rata::Tengah, t("Tengah", "Center"));
+                        ui.selectable_value(&mut f.rata, Rata::Kanan, t("Kanan", "Right"));
+                    });
+                    ui.end_row();
+                });
+
+                if has_text && f.custom.as_ref().is_some_and(|c| !c.embed) {
+                    ui.label(egui::RichText::new(t("Font ini tidak boleh ditanam; di komputer lain bisa diganti.",
+                        "This font cannot be embedded; other computers may substitute it.")).size(12.0).color(ct.ac));
+                }
+                if has_text && self.font_pick == Some(i) {
+                    let list = self.font_list.get_or_insert_with(fonts::list);
+                    let mut close = false;
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.font_query)
+                            .desired_width(ui.available_width() - 40.0)
+                            .hint_text(t("Cari font...", "Search fonts...")));
+                        close = ui.button("✖").clicked();
+                    });
+                    let query = self.font_query.to_lowercase();
+                    let found: Vec<&fonts::Entry> = list.iter().filter(|e| e.name.to_lowercase().contains(&query)).collect();
+                    ui.scope(|ui| {
+                        // baris dirapatkan supaya banyak font kelihatan
+                        ui.spacing_mut().button_padding = vec2(6.0, 2.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.spacing_mut().interact_size.y = 22.0;
+                        egui::ScrollArea::vertical().id_salt(("daftar_font", i)).max_height(220.0)
+                            .auto_shrink([false, true])
+                            .show_rows(ui, 22.0, found.len(), |ui, range| {
+                                for entry in &found[range] {
+                                    if ui.selectable_label(false, entry.name.as_str()).clicked() {
+                                        match fonts::load(entry) {
+                                            Ok(font) => f.custom = Some(Arc::new(font)),
+                                            Err(e) => self.alert = Some(e.to_string()),
+                                        }
+                                        close = true;
+                                    }
+                                }
+                            });
+                    });
+                    if close {
+                        self.font_pick = None;
+                    }
+                }
+            }
+            let (bad, thin) = ticket.check();
+            if !bad.is_empty() {
+                let msg = if en { "Rows that cannot be barcoded" } else { "Baris yang tidak bisa dibarcode" };
+                let list: Vec<String> = bad.iter().take(5).map(usize::to_string).collect();
+                ui.label(egui::RichText::new(format!("{msg}: {} ({})", bad.len(), list.join(", "))).size(12.0).color(ct.ac));
+            }
+            let lost = ticket.missing();
+            if !lost.is_empty() {
+                let msg = if en { "Photos not found" } else { "Foto tidak ditemukan" };
+                let list: Vec<String> = lost.iter().take(5).map(usize::to_string).collect();
+                ui.label(egui::RichText::new(format!("{msg}: {} ({})", lost.len(), list.join(", "))).size(12.0).color(ct.ac));
+            }
+            if thin.is_some_and(|m| m < 0.25) {
+                ui.label(egui::RichText::new(t("Garis barcode terlalu tipis, lebarkan.", "Bars are too thin, make it wider."))
+                    .size(12.0).color(ct.ac));
+            }
+        });
+
+        let status = self.status.clone();
+        if self.ticket.is_some() {
+            card_box(ui, ct, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    if applied {
+                        do_back = card_sec_button(ui, ct, t("Balik ke desain", "Back to design")).clicked();
+                    } else {
+                        do_use = go_button(ui, ct, t("Pakai untuk disusun", "Use for imposing"), false).clicked();
+                    }
+                    do_export = card_sec_button(ui, ct, "Export PDF...").clicked();
+                });
+                if !status.is_empty() {
+                    ui.label(egui::RichText::new(status).size(12.0).color(ct.note));
+                }
+            });
+        }
+
+        if go_single {
+            (self.neutral, self.manual_on, self.sheet, self.dirty) = (true, false, 0, true);
+        }
+        if load {
+            self.load_csv();
+        }
+        if pick_folder {
+            if let (Some(dir), Some(ticket)) = (rfd::FileDialog::new().pick_folder(), self.ticket.as_mut()) {
+                ticket.folder = Arc::new(Folder::scan(&dir));
+            }
+        }
+        if do_back {
+            self.load_file(source.clone());
+            return;
+        }
+        let Some(ticket) = self.ticket.clone() else { return };
+        if do_use {
+            self.stamp_seq = self.stamp_seq.wrapping_add(1);
+            let output = temp_dir().join(format!("data-merge-{}.pdf", self.stamp_seq));
+            let result = std::fs::create_dir_all(temp_dir())
+                .map_err(|e| e.to_string())
+                .and_then(|_| {
+                    engine::export(&source.to_string_lossy(), &output.to_string_lossy(), &ticket, None)
+                        .map_err(|e| e.to_string())
+                });
+            match result {
+                Ok(()) => {
+                    self.load_file(output.clone());
+                    if self.input.is_some() {
+                        self.numbered_from = Some(source.clone());
+                        self.numbered_tmp = Some(output);
+                        self.applied_stick = None;
+                        self.ticket_applied = true;
+                    } else {
+                        self.stale_pdfs.push(output);
+                    }
+                }
+                Err(e) => self.status = e,
+            }
+        }
+        if do_export {
+            let dialog = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("data-merge.pdf");
+            if let Some(output) = dialog.save_file() {
+                if output == source || output == input || self.original_input() == Some(&output) {
+                    self.status = self.t("Nama harus beda dengan file asal", "Use a different file name").into();
+                } else {
+                    let result = engine::export(&source.to_string_lossy(), &output.to_string_lossy(), &ticket, None)
+                        .map_err(|e| e.to_string());
+                    self.saved(&output, result);
+                }
+            }
+        }
+    }
+
+    fn load_csv(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv", "txt"]).pick_file() else { return };
+        let Some(&(w, h)) = self.page_sizes.first() else { return };
+        let table = std::fs::read(&path).map_err(|e| e.to_string())
+            .and_then(|d| engine::parse(&d).map_err(|e| e.to_string()));
+        match table {
+            Ok(table) => {
+                let mut ticket = Ticket::new(table, (w / MM, h / MM), self.ticket.as_ref());
+                // foto dicari di folder CSV dulu
+                if let Some(found) = path.parent().map(Folder::scan) {
+                    if found.len() > 0 || ticket.folder.len() == 0 {
+                        ticket.folder = Arc::new(found);
+                    }
+                }
+                self.ticket = Some(ticket);
+                self.ticket_row = 0;
+                self.status.clear();
+            }
+            Err(e) => self.alert = Some(e),
+        }
+    }
+
+    /// Kotak field di atas preview satu halaman; ditarik untuk memindah
+    pub(super) fn ticket_overlay(&mut self, ui: &mut egui::Ui, index: usize, area: Rect, k: f32) {
+        if !self.neutral || index != 0 || self.live_ticket.is_none() {
+            return;
+        }
+        let Some(&(w, h)) = self.page_sizes.first() else { return };
+        // letak desain di lembar preview, hitungannya sama dengan Sheet::place
+        let o = self.single_opts();
+        let (pad, b) = (crate::single_pad(o) * MM, o.bleed * MM);
+        let (tw, th) = crate::single_trim(w, h, o);
+        let grow = o.make_bleed && !o.mirror && b > 0.0;
+        let (sw, sh) = crate::trim_from_pt(w, h, o);
+        let (mut sx, mut sy) = if grow { ((tw + 2.0 * b) / w, (th + 2.0 * b) / h) } else { (tw / sw, th / sh) };
+        if !o.stretch {
+            let s = if grow { sx.max(sy) } else { sx.min(sy) };
+            (sx, sy) = (s, s);
+        }
+        let dx = pad + (tw - w * sx) / 2.0 + o.shift_x * MM;
+        let dy = pad + (th - h * sy) / 2.0 + o.shift_y * MM;
+        let px = k / MM; // piksel per pt lembar
+        let (left, top) = (area.left() + dx * px, area.bottom() - (dy + h * sy) * px);
+        let row = self.ticket_row;
+        let accent = rgb(THEMES[self.theme].5);
+        let Some(ticket) = self.ticket.as_mut() else { return };
+        // piksel layar per mm desain
+        let (ux, uy) = (MM * sx * px, MM * sy * px);
+        for i in 0..ticket.fields.len() {
+            if !ticket.fields[i].on {
+                continue;
+            }
+            let [bx, by, bw, bh] = ticket.bounds(row, i);
+            let rect = Rect::from_min_size(pos2(left + bx * ux, top + by * uy), vec2(bw * ux, bh * uy));
+            let handle = Rect::from_center_size(rect.max, vec2(9.0, 9.0));
+            let body = ui.interact(rect, egui::Id::new(("field_tiket", i)), egui::Sense::click_and_drag());
+            // pegangan dibuat belakangan supaya menang di pojok
+            let corner = ui.interact(handle, egui::Id::new(("ukuran_tiket", i)), egui::Sense::drag());
+            let text = ticket.value(row, i);
+            if body.clicked() || body.dragged() || corner.dragged() {
+                self.ticket_sel = i;
+            }
+            let thick = if self.ticket_sel == i { 2.0_f32 } else { 1.0 };
+            let f = &mut ticket.fields[i];
+            if corner.dragged() {
+                let d = corner.drag_delta();
+                resize(f, (bw, bh), (d.x / ux, d.y / uy));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+            } else if body.dragged() {
+                let d = body.drag_delta();
+                f.x = (f.x + d.x / ux).clamp(0.0, w / MM);
+                f.y = (f.y + d.y / uy).clamp(0.0, h / MM);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if f.kind == Kind::Teks {
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, &text,
+                        FontId::proportional(rect.height() * 0.9), accent);
+                }
+            } else if corner.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+            } else if body.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            ui.painter().rect_stroke(rect, 2.0, Stroke::new(thick, accent));
+            ui.painter().rect_filled(handle, 1.0, accent);
+        }
+    }
+}
+
+/// Tarik pojok kanan bawah sejauh (dx, dy) mm; pojok kiri atas tetap di tempat
+fn resize(f: &mut Field, (bw, bh): (f32, f32), (dx, dy): (f32, f32)) {
+    // saat terkunci, gerakan mouse diproyeksikan ke diagonal kotak
+    let k = 1.0 + (dx * bw + dy * bh) / (bw * bw + bh * bh).max(0.01);
+    if f.kind != Kind::Teks {
+        let (w, h) = if f.lock { (f.w * k, f.h * k) } else { (f.w + dx, f.h + dy) };
+        let (w, h) = (w.clamp(5.0, 300.0), h.clamp(3.0, 200.0));
+        f.x += (w - f.w) * f.rata.part();
+        f.y += h - f.h;
+        (f.w, f.h) = (w, h);
+    } else {
+        let tall = if f.lock { k } else { (bh + dy) / bh };
+        let size = (f.size * tall).clamp(3.0, 200.0);
+        let grow = size / f.size;
+        let stretch = if f.lock {
+            f.stretch
+        } else {
+            (f.stretch * (bw + dx) / bw / grow).clamp(0.2, 5.0)
+        };
+        let wide = bw * grow * stretch / f.stretch;
+        f.x += (wide - bw) * f.rata.part();
+        f.y += (size - f.size) / MM * 0.8;
+        (f.size, f.stretch) = (size, stretch);
+    }
+}

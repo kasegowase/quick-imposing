@@ -56,7 +56,7 @@ pub(super) fn seg<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, items: 
 }
 
 /// Baris menu selebar popup. `open`: Some kalau bisa dibuka ke bawah.
-pub(super) fn menu_row(ui: &mut egui::Ui, icon: &str, title: &str, open: Option<bool>) -> bool {
+pub(super) fn menu_row(ui: &mut egui::Ui, icon: WinIcon, title: &str, open: Option<bool>) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::click());
     let v = ui.visuals();
     let line = if response.hovered() || open == Some(true) {
@@ -68,13 +68,7 @@ pub(super) fn menu_row(ui: &mut egui::Ui, icon: &str, title: &str, open: Option<
     let painter = ui.painter();
     painter.rect(rect, 9.0, v.extreme_bg_color, line);
     let spot = pos2(rect.left() + 18.0, rect.center().y);
-    if icon.is_empty() {
-        for (x, y) in [(-4.0, -4.0), (1.0, -4.0), (-4.0, 1.0), (1.0, 1.0)] {
-            painter.rect_filled(Rect::from_min_size(spot + vec2(x, y), vec2(3.5, 3.5)), 0.5, accent);
-        }
-    } else {
-        painter.text(spot, Align2::CENTER_CENTER, icon, FontId::proportional(13.0), accent);
-    }
+    draw_win_icon(painter, spot, icon, accent);
     painter.text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, title, FontId::proportional(13.0), text);
     if let Some(open) = open {
         let c = pos2(rect.right() - 14.0, rect.center().y);

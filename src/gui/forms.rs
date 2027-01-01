@@ -132,8 +132,15 @@ pub(super) fn stick_form(ui: &mut egui::Ui, s: &mut Stick, en: bool, ct: CardThe
     let int = |ui: &mut egui::Ui, v: &mut usize, min: usize| {
         ui.add(egui::DragValue::new(v).update_while_editing(false).range(min..=9_999_999));
     };
+    let head = |ui: &mut egui::Ui, text: &str| {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(text).size(12.0).strong().color(ct.note));
+    };
+    let gap = vec2(16.0, 9.0);
+
+    head(ui, t("ISI", "CONTENT"));
     card_checkbox(ui, ct, &mut s.numbering, t("Pakai nomor", "Add numbers"));
-    egui::Grid::new("stick_grid").num_columns(2).show(ui, |ui| {
+    egui::Grid::new("stick_grid").num_columns(2).spacing(gap).show(ui, |ui| {
         if s.numbering {
             for (label, v) in [(t("Nomor pertama", "First number"), &mut s.start),
                 (t("Digit (nol di depan)", "Digits (leading zeros)"), &mut s.digits),
@@ -148,14 +155,15 @@ pub(super) fn stick_form(ui: &mut egui::Ui, s: &mut Stick, en: bool, ct: CardThe
             ui.label(label);
             ui.add(
                 egui::TextEdit::singleline(v)
-                    .desired_width(108.0)
+                    .desired_width(220.0)
                     .margin(egui::Margin::symmetric(8.0, 5.0)),
             );
             ui.end_row();
         }
-        ui.label(t("Tiap berapa halaman", "Every N pages"));
-        int(ui, &mut s.every, 1);
-        ui.end_row();
+    });
+
+    head(ui, t("HURUF", "TYPE"));
+    egui::Grid::new("huruf_grid").num_columns(2).spacing(gap).show(ui, |ui| {
         ui.label("Font");
         egui::ComboBox::from_id_salt("font").selected_text(stick::FONTS[s.font]).show_ui(ui, |ui| {
             for (i, name) in stick::FONTS.iter().enumerate() {
@@ -168,7 +176,9 @@ pub(super) fn stick_form(ui: &mut egui::Ui, s: &mut Stick, en: bool, ct: CardThe
         ui.end_row();
     });
     card_checkbox(ui, ct, &mut s.registration, t("Warna registrasi", "Registration colour"));
-    egui::Grid::new("posisi_grid").num_columns(3).show(ui, |ui| {
+
+    head(ui, t("POSISI", "POSITION"));
+    egui::Grid::new("posisi_grid").num_columns(3).spacing(gap).show(ui, |ui| {
         let names = [t("Atas kiri", "Top left"), t("Atas tengah", "Top centre"), t("Atas kanan", "Top right"),
             t("Bawah kiri", "Bottom left"), t("Bawah tengah", "Bottom centre"), t("Bawah kanan", "Bottom right")];
         for (i, name) in names.into_iter().enumerate() {
@@ -181,18 +191,29 @@ pub(super) fn stick_form(ui: &mut egui::Ui, s: &mut Stick, en: bool, ct: CardThe
     ui.horizontal(|ui| {
         ui.label("X");
         ui.add(egui::DragValue::new(&mut s.x).update_while_editing(false).range(-1000.0..=1000.0).unit());
+        ui.add_space(10.0);
         ui.label("Y");
         ui.add(egui::DragValue::new(&mut s.y).update_while_editing(false).range(-1000.0..=1000.0).unit());
     });
-    ui.horizontal(|ui| {
+
+    head(ui, t("HALAMAN", "PAGES"));
+    egui::Grid::new("halaman_grid").num_columns(2).spacing(gap).show(ui, |ui| {
+        ui.label(t("Tiap berapa halaman", "Every N pages"));
+        int(ui, &mut s.every, 1);
+        ui.end_row();
         ui.label(t("Dari", "From"));
-        int(ui, &mut s.from, 1);
-        ui.label(t("sampai (0 = akhir)", "to (0 = last)"));
-        int(ui, &mut s.to, 0);
-    });
-    ui.horizontal(|ui| {
-        for (i, name) in [t("Semua", "All"), t("Ganjil", "Odd"), t("Genap", "Even")].into_iter().enumerate() {
-            ui.radio_value(&mut s.parity, i, name);
-        }
+        ui.horizontal(|ui| {
+            int(ui, &mut s.from, 1);
+            ui.label(t("sampai (0 = akhir)", "to (0 = last)"));
+            int(ui, &mut s.to, 0);
+        });
+        ui.end_row();
+        ui.label(t("Pakai di", "Apply to"));
+        ui.horizontal(|ui| {
+            for (i, name) in [t("Semua", "All"), t("Ganjil", "Odd"), t("Genap", "Even")].into_iter().enumerate() {
+                ui.radio_value(&mut s.parity, i, name);
+            }
+        });
+        ui.end_row();
     });
 }

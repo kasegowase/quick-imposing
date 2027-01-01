@@ -12,7 +12,7 @@ fn be16(d: &[u8], i: usize) -> Option<u16> {
 }
 
 /// Info JPEG: lebar, tinggi, komponen, DPI, penanda Adobe, orientasi EXIF
-fn jpeg_info(d: &[u8]) -> Option<(u32, u32, u8, f32, bool, u16)> {
+pub fn jpeg_info(d: &[u8]) -> Option<(u32, u32, u8, f32, bool, u16)> {
     let (mut i, mut dpi, mut adobe, mut turn) = (2, 300.0, false, 1);
     loop {
         if *d.get(i)? != 0xFF {
