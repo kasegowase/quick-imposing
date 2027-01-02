@@ -148,7 +148,7 @@ impl App {
             zoom: saved.split_whitespace().nth(2).and_then(|z| z.parse().ok()).unwrap_or(1.3),
             o: Opts { width: 480.0, height: 320.0, item_w: 0.0, item_h: 0.0, stretch: false,
                 bleed: 0.0, make_bleed: false, margin: 8.0, marks: true, mirror: false, edge: 0.0, section: 0, num_on: false, num_start: 1, num_count: 100, num_digits: 4,
-                num_x: 5.0, num_y: 5.0, num_size: 10.0, num_label: true, part: 0, cover_single: false, spine: 0.0, duplex: false, from: 1, to: 0, reg: false, colorbar: false, info: false, up: 0, margin_top: None, margin_bottom: None,
+                num_x: 5.0, num_y: 5.0, num_size: 10.0, num_label: true, part: 0, cover_single: false, cover_fill: false, spine: 0.0, duplex: false, from: 1, to: 0, reg: false, colorbar: false, info: false, up: 0, margin_top: None, margin_bottom: None,
                 margin_left: None, margin_right: None, fold_gap: 6.0, creep: 0.0, shift_x: 0.0, shift_y: 0.0, mark_len: 5.0, mark_off: 2.0, mark_w: 0.25 },
             en: saved.contains("en"), theme: saved.split_whitespace().nth(1).and_then(|t| t.parse().ok()).unwrap_or(1).min(4),
             bars: [0.0; 2],
@@ -248,7 +248,7 @@ impl App {
                 ("rows", &mut self.rows), ("section", &mut self.section)],
             vec![("stretch", &mut o.stretch), ("make_bleed", &mut o.make_bleed), ("mirror", &mut o.mirror),
                 ("marks", &mut o.marks), ("reg", &mut o.reg), ("colorbar", &mut o.colorbar),
-                ("info", &mut o.info), ("cover_single", &mut o.cover_single), ("duplex", &mut o.duplex),
+                ("info", &mut o.info), ("cover_single", &mut o.cover_single), ("cover_fill", &mut o.cover_fill), ("duplex", &mut o.duplex),
                 ("auto_grid", &mut self.auto_grid), ("link", &mut self.link),
                 ("custom_paper", &mut self.custom_paper), ("custom_item", &mut self.custom_item)],
         )
@@ -373,7 +373,7 @@ impl App {
         Cfg { kind: if cover { Kind::Saddle } else { self.kind }, paper: (o.width, o.height), item: (o.item_w, o.item_h), cols, rows,
             margin: layout::sides(self.margins).0, offset: layout::sides(self.margins).1, up: if cover { 2 } else { o.up },
             gap: if cover { o.spine } else if self.folded() { self.saddle_gap } else { self.gap },
-            duplex: o.duplex, front_only: cover && o.cover_single,
+            duplex: o.duplex, front_only: cover && o.cover_single, cover_fill: cover && o.cover_fill,
             bleed: o.bleed, section: self.section, fold_gap: o.fold_gap }
     }
 

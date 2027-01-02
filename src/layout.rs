@@ -11,6 +11,7 @@ pub struct Cfg {
     pub rows: usize,
     pub duplex: bool,     // cetak bolak-balik (mode tanpa lipatan)
     pub front_only: bool, // cover satu muka
+    pub cover_fill: bool, // cover digandakan sebanyak yang muat di lembar
     pub margin: (f32, f32), // rata-rata kiri-kanan, atas-bawah
     pub offset: (f32, f32), // geser akibat margin yang tidak sama
     pub up: usize,          // halaman per sisi di katern lipat, 0 = otomatis
@@ -109,6 +110,9 @@ const FOLD16: [&[usize]; 2] = [&[4, 13, 16, 1, 5, 12, 9, 8], &[2, 15, 14, 3, 7, 
 /// Saddle stitch dan perfect bound: kalau muat, satu lembar dilipat jadi katern 8 atau 16 halaman
 fn arrange(c: Cfg, pages: usize, src: (f32, f32)) -> Result<Plan, &'static str> {
     let folded = matches!(c.kind, Kind::Saddle | Kind::Perfect);
+    if folded && c.cover_fill {
+        return cover_fill(c, pages, src);
+    }
     let (a, b) = c.paper;
     if !folded || a <= 0.0 || b <= 0.0 || pages == 0 {
         return single(c, pages, src);
@@ -169,6 +173,66 @@ fn arrange(c: Cfg, pages: usize, src: (f32, f32)) -> Result<Plan, &'static str> 
         }).collect()
     }).collect();
     Ok(Plan { w, h, cols, rows: 2, scale: 1.0, rot: false, sheets })
+}
+
+/// Bentang cover (2 halaman + punggung) diulang sebanyak yang muat, tegak atau diputar 90 derajat.
+/// `pages` = 4 halaman cover yang sudah dipilih: sisi luar [3, 0], sisi dalam [1, 2].
+fn cover_fill(c: Cfg, pages: usize, src: (f32, f32)) -> Result<Plan, &'static str> {
+    let (iw, ih) = if c.item.0 > 0.0 && c.item.1 > 0.0 { c.item } else { src };
+    let bl = c.bleed;
+    let (mx, my) = (c.margin.0.max(bl), c.margin.1.max(bl));
+    let spine = c.gap;
+    let long = 2.0 * iw + spine;
+    let between = c.fold_gap.max(2.0 * bl);
+    let (mut w, mut h) = c.paper;
+    if w <= 0.0 || h <= 0.0 {
+        (w, h) = (long + 2.0 * mx, ih + 2.0 * my);
+    }
+    let count = |size: f32, room: f32| ((room + between + 0.01) / (size + between)).floor().max(0.0) as usize;
+    let upright = (count(long, w - 2.0 * mx), count(ih, h - 2.0 * my));
+    let turned = (count(ih, w - 2.0 * mx), count(long, h - 2.0 * my));
+    let rot = turned.0 * turned.1 > upright.0 * upright.1;
+    let (nx, ny) = if rot { turned } else { upright };
+    if nx * ny == 0 || pages == 0 {
+        return Err("nofit");
+    }
+    let (cw, ch) = if rot { (ih, long) } else { (long, ih) };
+    let ox = (w - nx as f32 * cw - (nx - 1) as f32 * between) / 2.0;
+    let oy = (h - ny as f32 * ch - (ny - 1) as f32 * between) / 2.0;
+    let sheets = [[3usize, 0], [1, 2]].iter().enumerate().map(|(side, pair)| {
+        // sisi belakang: kertas dibalik kiri-kanan, jadi yang diputar menghadap arah sebaliknya
+        let back = side == 1;
+        let flip = rot && back;
+        let mut slots = Vec::new();
+        for row in 0..ny {
+            for col in 0..nx {
+                let mut x = ox + col as f32 * (cw + between);
+                let y = oy + (ny - 1 - row) as f32 * (ch + between);
+                if back {
+                    x = w - x - cw;
+                }
+                for (k, &p) in pair.iter().enumerate() {
+                    // `first` = halaman ini ada di awal bentang (kiri, atau bawah kalau diputar)
+                    let first = (k == 0) != flip;
+                    let at = if first { 0.0 } else { iw + spine };
+                    let trim = if rot { [x, y + at, ih, iw] } else { [x + at, y, iw, ih] };
+                    let [tx, ty, tw, th] = trim;
+                    let mut clip = [tx - bl, ty - bl, tx + tw + bl, ty + th + bl];
+                    // bleed tidak boleh melewati garis lipat
+                    let axis = usize::from(rot);
+                    if first {
+                        clip[axis + 2] = clip[axis + 2].min(trim[axis] + iw + spine / 2.0);
+                    } else {
+                        clip[axis] = clip[axis].max(trim[axis] - spine / 2.0);
+                    }
+                    slots.push(Slot { page: (p < pages).then_some(p), trim, clip, flip, creep: 0.0 });
+                }
+            }
+        }
+        slots
+    }).collect();
+    let (cols, rows) = if rot { (nx, 2 * ny) } else { (2 * nx, ny) };
+    Ok(Plan { w, h, cols, rows, scale: 1.0, rot, sheets })
 }
 
 /// `src` = ukuran potong halaman asal, dipakai kalau ukuran jadi = 0 (ikut file)
@@ -327,12 +391,30 @@ pub fn marks(slots: &[Slot], sheet: (f32, f32), bleed: f32, off: f32, length: f3
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cover_a5_dua_per_lembar() {
+        let c = Cfg { kind: Kind::Saddle, paper: (480.0, 320.0), item: (148.0, 210.0), cols: 0, rows: 0,
+            duplex: false, front_only: false, cover_fill: true, margin: (8.0, 8.0), offset: (0.0, 0.0), up: 2, gap: 0.0, bleed: 0.0, section: 16, fold_gap: 0.0 };
+        let p = super::plan(c, 4, (148.0, 210.0)).unwrap();
+        assert!(p.rot);
+        assert_eq!((p.sheets.len(), p.sheets[0].len()), (2, 4));
+        let pages: Vec<_> = p.sheets[0].iter().map(|s| s.page).collect();
+        assert_eq!(pages, [Some(3), Some(0), Some(3), Some(0)]);
+        // luar: cover depan di atas; dalam (dibalik): halaman 2 di atas
+        assert!(p.sheets[0][1].trim[1] > p.sheets[0][0].trim[1]);
+        assert!(p.sheets[1][0].trim[1] > p.sheets[1][1].trim[1] && p.sheets[1][0].flip);
+        // tiap cover punya pasangan tepat di baliknya
+        assert!((p.sheets[0][0].trim[0] - (480.0 - p.sheets[1][0].trim[0] - 210.0)).abs() < 0.01);
+        assert_eq!(super::plan(Cfg { front_only: true, ..c }, 4, (148.0, 210.0)).unwrap().sheets.len(), 1);
+        assert!(super::plan(Cfg { paper: (200.0, 200.0), ..c }, 4, (148.0, 210.0)).is_err());
+    }
+
     use super::*;
 
     fn first(kind: Kind, sheet: usize) -> (usize, Vec<usize>) {
         let n = if kind == Kind::Repeat { 0 } else { 2 };
         let c = Cfg { kind, paper: (320.0, 450.0), item: (148.0, 210.0), cols: n, rows: n,
-            duplex: false, front_only: false, margin: (8.0, 8.0), offset: (0.0, 0.0), up: 0, gap: 4.0, bleed: 0.0, section: 16, fold_gap: 0.0 };
+            duplex: false, front_only: false, cover_fill: false, margin: (8.0, 8.0), offset: (0.0, 0.0), up: 0, gap: 4.0, bleed: 0.0, section: 16, fold_gap: 0.0 };
         let p = plan(c, 16, c.item).unwrap();
         (p.sheets.len(), p.sheets[sheet].iter().map(|s| s.page.unwrap() + 1).collect())
     }
@@ -340,7 +422,7 @@ mod tests {
     #[test]
     fn perfect_bound_per_katern() {
         let c = Cfg { kind: Kind::Perfect, paper: (320.0, 450.0), item: (148.0, 210.0), cols: 2, rows: 1,
-            duplex: false, front_only: false, margin: (8.0, 8.0), offset: (0.0, 0.0), up: 0, gap: 0.0, bleed: 0.0, section: 16, fold_gap: 0.0 };
+            duplex: false, front_only: false, cover_fill: false, margin: (8.0, 8.0), offset: (0.0, 0.0), up: 0, gap: 0.0, bleed: 0.0, section: 16, fold_gap: 0.0 };
         let p = plan(c, 32, c.item).unwrap();
         let pages: Vec<_> = p.sheets[0].iter().map(|s| s.page.unwrap() + 1).collect();
         assert_eq!((p.sheets.len(), pages), (8, vec![8, 1, 5, 4]));
@@ -349,7 +431,7 @@ mod tests {
     #[test]
     fn creep_ke_arah_lipatan() {
         let c = Cfg { kind: Kind::Saddle, paper: (320.0, 450.0), item: (148.0, 210.0), cols: 2, rows: 1,
-            duplex: false, front_only: false, margin: (8.0, 8.0), offset: (0.0, 0.0), up: 0, gap: 0.0, bleed: 0.0, section: 16, fold_gap: 0.0 };
+            duplex: false, front_only: false, cover_fill: false, margin: (8.0, 8.0), offset: (0.0, 0.0), up: 0, gap: 0.0, bleed: 0.0, section: 16, fold_gap: 0.0 };
         let p = plan(c, 16, c.item).unwrap();
         let creep: Vec<_> = p.sheets[2].iter().map(|s| s.creep).collect();
         assert_eq!(creep, vec![2.0, -2.0, 3.0, -3.0]);

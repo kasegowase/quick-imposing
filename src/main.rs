@@ -115,6 +115,9 @@ struct Opts {
     /// Cover satu muka (ambil halaman pertama dan terakhir saja)
     #[arg(long)]
     cover_single: bool,
+    /// cover digandakan sebanyak yang muat di lembar
+    #[arg(long)]
+    cover_fill: bool,
     /// Tebal punggung cover (mm)
     #[arg(long, default_value_t = 0.0)]
     spine: f32,
@@ -506,7 +509,7 @@ fn impose(input: &str, output: &str, kind: Kind, cols: usize, rows: usize, gap: 
         .map(|m| m.unwrap_or(o.margin)));
     let cfg = Cfg { kind, paper: (o.width, o.height), item: (o.item_w, o.item_h), cols, rows,
         margin, offset, up: o.up, gap, duplex: o.duplex,
-        front_only: o.part == 2 && o.cover_single, bleed: o.bleed, section: o.section, fold_gap: o.fold_gap };
+        front_only: o.part == 2 && o.cover_single, cover_fill: o.part == 2 && o.cover_fill, bleed: o.bleed, section: o.section, fold_gap: o.fold_gap };
     let pages = numbered(pages, cfg, (tw / MM, th / MM), o);
     let mut p = plan(cfg, pages.len(), (tw / MM, th / MM))
         .map_err(|_| "halaman tidak muat: perbesar kertas atau kurangi margin")?;
@@ -779,7 +782,7 @@ mod tests {
         let cfg = Cfg {
             kind: Kind::Repeat, paper: (320.0, 450.0), item: (90.0, 55.0),
             cols: 0, rows: 0, margin: (0.0, 0.0), offset: (0.0, 0.0), up: 0,
-            gap: 0.0, duplex: true, front_only: false, bleed: 0.0, section: 0, fold_gap: 0.0,
+            gap: 0.0, duplex: true, front_only: false, cover_fill: false, bleed: 0.0, section: 0, fold_gap: 0.0,
         };
         let per = plan(cfg, 1, (90.0, 55.0)).unwrap().sheets[0].len();
         let sheets = 75_usize.div_ceil(per);

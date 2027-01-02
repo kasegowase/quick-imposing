@@ -115,6 +115,11 @@ impl App {
                             let (two, one) = (self.t("Bolak-balik (2+2)", "Two-sided (2+2)"), self.t("Satu muka (1+1)", "One-sided (1+1)"));
                             changed |= seg(ui, &mut self.o.cover_single, &[(false, two), (true, one)]);
                         }
+                        if self.o.part == 2 {
+                            let label = self.t("Penuhi lembar", "Fill sheet");
+                            let hint = self.t("Cover digandakan sebanyak yang muat", "Repeat the cover as many times as fits");
+                            changed |= ui.checkbox(&mut self.o.cover_fill, label).on_hover_text(hint).changed();
+                        }
                         if self.o.part == 2 && self.kind == Kind::Perfect {
                             ui.horizontal(|ui| {
                                 ui.label(self.t("Tebal punggung", "Spine width"));

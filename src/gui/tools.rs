@@ -157,7 +157,11 @@ impl App {
             // dengan nomorator, jumlah lembar sudah ditentukan jumlah nomor
             let fixed = repeat && self.o.num_on;
             let qty = if fixed { 1 } else { self.qty };
-            let (exact, total, extra) = layout::stock(p.sheets.len(), self.two_sided(), per, qty, self.waste, repeat && !fixed);
+            // cover "Penuhi lembar": satu lembar berisi beberapa eksemplar (2 mata per cover)
+            let o = self.job();
+            let filled = o.part == 2 && o.cover_fill && self.folded();
+            let (per, by_piece) = if filled { (per / 2, true) } else { (per, repeat && !fixed) };
+            let (exact, total, extra) = layout::stock(p.sheets.len(), self.two_sided(), per, qty, self.waste, by_piece);
             (exact, total, extra, p.w, p.h)
         });
         let note = self.t("Memakai susunan yang lagi aktif.", "Uses the current job setup.");
