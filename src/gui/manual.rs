@@ -262,7 +262,7 @@ impl App {
         let panel_fit = if self.o.stretch { Fit::Tarik } else { Fit::Muat };
         let title = format!("{} {} · {} {}", self.t("Lembar", "Sheet"), n + 1, self.t("mata", "slot"), k + 1);
         let ct = CardTheme::from_index(self.theme);
-        tool_window(ctx, &title, Some("jendela_mata"), WinIcon::Tile, ct, &mut open, 300.0, pos, |ui| {
+        tool_window(ctx, &title, Some("jendela_mata"), WinIcon::Tile, ct, &mut open, 260.0, pos, |ui| {
             let mut blank = ov.page.is_none();
             card_box(ui, ct, |ui| {
                 card_input_style(ui, ct);

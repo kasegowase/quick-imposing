@@ -277,7 +277,7 @@ impl App {
         let pos = pos2(340.0, 100.0);
         let (mut open, mut ok) = (true, false);
         let size = self.page_sizes.get(self.sheet).map(|&(w, h)| (w / crate::MM, h / crate::MM));
-        tool_window(ctx, title, Some("jendela_crop"), WinIcon::Tile, ct, &mut open, 330.0, pos, |ui| {
+        tool_window(ctx, title, Some("jendela_crop"), WinIcon::Tile, ct, &mut open, 290.0, pos, |ui| {
             card_box(ui, ct, |ui| {
                 card_input_style(ui, ct);
                 card_checkbox(ui, ct, &mut crop.same, self.t("Samakan semua sisi", "Same on all sides"));
@@ -352,7 +352,7 @@ impl App {
         } else {
             crate::pages::parse_list(&pick.text, pick.count)
         };
-        tool_window(ctx, title, Some("jendela_pilih"), WinIcon::Tile, ct, &mut open, 340.0, pos, |ui| {
+        tool_window(ctx, title, Some("jendela_pilih"), WinIcon::Tile, ct, &mut open, 300.0, pos, |ui| {
             card_box(ui, ct, |ui| {
                 card_input_style(ui, ct);
                 card_kv_row(ui, ct, &pick.name, &format!("{} {}", pick.count, self.t("halaman", "pages")));
@@ -429,7 +429,7 @@ impl App {
         if self.input.is_none() {
             let msg = self.t("Buka file dulu", "Open a file first");
             res_box(ui, ct, |ui| {
-                ui.label(egui::RichText::new(msg).size(13.5).color(ct.tx));
+                ui.label(egui::RichText::new(msg).size(12.0).color(ct.tx));
             });
             return;
         }

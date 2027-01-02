@@ -10,7 +10,7 @@ impl App {
         let (mut open, mut ok) = (true, false);
         tool_window(ctx, title, Some("jendela_gagal"), WinIcon::Tile, ct, &mut open, 380.0, pos, |ui| {
             card_box(ui, ct, |ui| {
-                ui.label(egui::RichText::new(message).size(13.0).color(ct.tx));
+                ui.label(egui::RichText::new(message).size(12.0).color(ct.tx));
             });
             ok = go_button(ui, ct, "OK", true).clicked();
         });
@@ -32,11 +32,11 @@ impl App {
         let corner_settings = pos2((sr.right() - 400.0).max(12.0), 70.0);
         let mut open = self.tools;
         let est_title = if self.en { "Paper estimate" } else { "Hitungan bahan" };
-        tool_window(ctx, est_title, Some("jendela_bahan"), WinIcon::Estimate, ct, &mut open, 330.0, est_pos, |ui| {
+        tool_window(ctx, est_title, Some("jendela_bahan"), WinIcon::Estimate, ct, &mut open, 290.0, est_pos, |ui| {
             self.estimate(ui, ct);
         });
         self.tools = open;
-        let num_w = 460.0_f32;
+        let num_w = 390.0_f32;
         let num_pos = pos2(340.0_f32.min((sr.right() - num_w - 20.0).max(12.0)), 90.0);
         let mut open = self.number_open;
         let num_title = if self.en { "Text & numbers" } else { "Nomor & teks" };
@@ -50,24 +50,24 @@ impl App {
         });
         self.data_open = open;
         let mut open = self.pt.open;
-        tool_window(ctx, "Page tools", Some("jendela_halaman"), WinIcon::Pages, ct, &mut open, 360.0, pos2(340.0, 90.0), |ui| {
+        tool_window(ctx, "Page tools", Some("jendela_halaman"), WinIcon::Pages, ct, &mut open, 310.0, pos2(340.0, 90.0), |ui| {
             self.pages_window(ui, ct);
         });
         self.pt.open = open;
         let mut open = self.preset_open;
-        tool_window(ctx, "Preset", None, WinIcon::Preset, ct, &mut open, 330.0, corner_preset, |ui| {
+        tool_window(ctx, "Preset", None, WinIcon::Preset, ct, &mut open, 290.0, corner_preset, |ui| {
             let changed = self.preset_menu(ui, ct);
             self.dirty |= changed;
         });
         self.preset_open = open;
         let mut open = self.settings_open;
         let set_title = if self.en { "Settings" } else { "Pengaturan" };
-        tool_window(ctx, set_title, Some("jendela_pengaturan"), WinIcon::Settings, ct, &mut open, 380.0, corner_settings, |ui| {
+        tool_window(ctx, set_title, Some("jendela_pengaturan"), WinIcon::Settings, ct, &mut open, 330.0, corner_settings, |ui| {
             self.settings_menu(ui, ctx, ct);
         });
         self.settings_open = open;
         let mut open = self.tile_open;
-        tool_window(ctx, "Tile poster", None, WinIcon::Tile, ct, &mut open, 330.0, tile_pos, |ui| {
+        tool_window(ctx, "Tile poster", None, WinIcon::Tile, ct, &mut open, 290.0, tile_pos, |ui| {
             self.tile_window(ui, ct);
         });
         self.tile_open = open;
@@ -79,15 +79,15 @@ impl App {
             return;
         }
         let anchor = self.menu_anchor;
-        let width = 260.0;
-        let frame = egui::Frame::popup(&ctx.style()).inner_margin(8.0).rounding(14.0);
+        let width = 230.0;
+        let frame = egui::Frame::popup(&ctx.style()).inner_margin(6.0).rounding(12.0);
         let area = egui::Area::new(egui::Id::new("tools_popup"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos2(anchor.right() - width - 16.0, anchor.bottom() + 10.0))
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
                     ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     if menu_row(ui, WinIcon::Estimate, self.t("Hitungan bahan...", "Paper estimate..."), None) {
                         self.tools = true;
                         self.menu = false;
@@ -147,7 +147,7 @@ impl App {
         if self.neutral {
             let msg = self.t("Pilih mode dulu", "Choose a mode first");
             res_box(ui, ct, |ui| {
-                ui.label(egui::RichText::new(msg).size(13.5).color(ct.tx));
+                ui.label(egui::RichText::new(msg).size(12.0).color(ct.tx));
             });
             return;
         }
@@ -182,11 +182,11 @@ impl App {
         });
         res_box(ui, ct, |ui| {
             if let Some((_, total, _, pw, ph)) = calc {
-                ui.label(egui::RichText::new(prep_label).size(13.0).color(ct.tx));
+                ui.label(egui::RichText::new(prep_label).size(12.0).color(ct.tx));
                 ui.label(egui::RichText::new(total.to_string()).size(30.0).strong().color(ct.tx));
                 ui.label(egui::RichText::new(format!("{sheets_label} · {pw:.0} × {ph:.0} mm")).size(12.5).color(ct.note));
             } else {
-                ui.label(egui::RichText::new(no_fit).size(13.5).color(ct.tx));
+                ui.label(egui::RichText::new(no_fit).size(12.0).color(ct.tx));
             }
         });
     }
@@ -203,10 +203,10 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 card_input_style(ui, ct);
                 let save_label = t("Simpan", "Save");
-                let save_w = (ui.painter().layout_no_wrap(save_label.to_string(), FontId::proportional(13.5), ct.on).size().x + 32.0).max(76.0);
+                let save_w = (ui.painter().layout_no_wrap(save_label.to_string(), FontId::new(12.5, egui::TextStyle::Body.resolve(ui.style()).family), ct.on).size().x + 22.0).max(60.0);
                 let edit_w = (ui.available_width() - save_w - 8.0).max(80.0);
                 let margin_x = 10.0_f32;
-                let edit_h = 34.0_f32;
+                let edit_h = 28.0_f32;
                 let font_h = ui.text_style_height(&egui::TextStyle::Body);
                 let margin_y = ((edit_h - font_h) * 0.5).max(5.0);
                 // desired_width egui = lebar teks dalam, kurangi margin kiri-kanan + 2px stroke
@@ -241,19 +241,19 @@ impl App {
                             let del_label = if asking { t("Hapus?", "Delete?") } else { "×" };
                             let del_w = if asking { 66.0 } else { 30.0 };
                             let name_w = (ui.available_width() - del_w - 6.0).max(80.0);
-                            let (nrect, nresp) = ui.allocate_exact_size(vec2(name_w, 32.0), egui::Sense::click());
+                            let (nrect, nresp) = ui.allocate_exact_size(vec2(name_w, 26.0), egui::Sense::click());
                             let nstroke = Stroke::new(1.0_f32, if nresp.hovered() { ct.ac } else { ct.ln });
                             let nfill = if nresp.hovered() { mix(ct.inp, ct.ac, 0.08) } else { ct.inp };
                             ui.painter().rect(nrect, 9.0, nfill, nstroke);
                             paint_star(ui.painter(), pos2(nrect.left() + 15.0, nrect.center().y), 5.6, 2.5, ct.ac);
                             let text_clip = Rect::from_min_max(pos2(nrect.left() + 26.0, nrect.top()), pos2(nrect.right() - 8.0, nrect.bottom()));
                             let clipped = ui.painter().with_clip_rect(text_clip);
-                            let galley = clipped.layout_no_wrap(name.clone(), FontId::proportional(13.0), ct.tx);
+                            let galley = clipped.layout_no_wrap(name.clone(), FontId::proportional(12.0), ct.tx);
                             clipped.galley(pos2(text_clip.left(), nrect.center().y - galley.size().y * 0.5), galley, ct.tx);
                             if nresp.on_hover_text(&name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 changed |= self.load_preset(&name);
                             }
-                            let (drect, dresp) = ui.allocate_exact_size(vec2(del_w, 32.0), egui::Sense::click());
+                            let (drect, dresp) = ui.allocate_exact_size(vec2(del_w, 26.0), egui::Sense::click());
                             let danger = rgb(0xd94848);
                             let (dfill, dstroke, dcol) = if asking {
                                 (danger, Stroke::new(1.0_f32, danger), Color32::WHITE)
@@ -362,7 +362,7 @@ impl App {
         let mut new_status = None;
         res_box(ui, ct, |ui| {
             let Some(input) = input else {
-                ui.label(egui::RichText::new(open_first).size(13.5).color(ct.tx));
+                ui.label(egui::RichText::new(open_first).size(12.0).color(ct.tx));
                 return;
             };
             let w = if t.width > 0.0 { t.width } else { src.0 };

@@ -18,7 +18,7 @@ impl App {
             if compact {
                 base.rounding = egui::Rounding::same(12.0);
             }
-            let pad_y = if compact { 6.0_f32 } else { 10.0_f32 };
+            let pad_y = if compact { 4.0_f32 } else { 6.0_f32 };
             let pad_xl = if compact { 6.0_f32 } else { 8.0_f32 };
             let pad_xr = if compact { 6.0_f32 } else { base.inner_margin.left };
             let content_h = self.footer_h[0].max(self.footer_h[1]);
@@ -45,7 +45,7 @@ impl App {
             }
             let left_content = left_ui.scope(|ui| {
                 let export = egui::Button::new(egui::RichText::new("Export PDF").strong().color(on)).fill(rgb(accent));
-                let size = vec2(ui.available_width(), if compact { 28.0 } else { 32.0 });
+                let size = vec2(ui.available_width(), if compact { 24.0 } else { 26.0 });
                 let ready = self.input.is_some() && self.ready && !self.dirty && !self.gen_busy && self.ready_pdf.is_some();
                 if ui.add_enabled_ui(ready, |ui| ui.add_sized(size, export)).inner.clicked() {
                     self.export();
@@ -86,10 +86,10 @@ impl App {
                     ui.spacing_mut().interact_size = vec2(22.0, 22.0);
                 }
                 let pad = ((ui.available_width() - self.bars[0]) / 2.0).max(0.0);
-                let nav_h = if compact { 22.0 } else { 28.0 };
-                let sheet_w = if compact { 72.0 } else { 130.0 };
+                let nav_h = if compact { 20.0 } else { 22.0 };
+                let sheet_w = if compact { 72.0 } else { 100.0 };
                 let side_w = if compact { 88.0 } else { 120.0 };
-                let zoom_w = if compact { 38.0 } else { 52.0 };
+                let zoom_w = if compact { 38.0 } else { 44.0 };
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(pad);
                     let start = ui.cursor().left();

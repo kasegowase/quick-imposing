@@ -133,10 +133,10 @@ pub(super) fn stick_form(ui: &mut egui::Ui, s: &mut Stick, en: bool, ct: CardThe
         ui.add(egui::DragValue::new(v).update_while_editing(false).range(min..=9_999_999));
     };
     let head = |ui: &mut egui::Ui, text: &str| {
-        ui.add_space(6.0);
+        ui.add_space(3.0);
         ui.label(egui::RichText::new(text).size(12.0).strong().color(ct.note));
     };
-    let gap = vec2(16.0, 9.0);
+    let gap = vec2(10.0, 4.0);
 
     head(ui, t("ISI", "CONTENT"));
     card_checkbox(ui, ct, &mut s.numbering, t("Pakai nomor", "Add numbers"));
@@ -155,8 +155,8 @@ pub(super) fn stick_form(ui: &mut egui::Ui, s: &mut Stick, en: bool, ct: CardThe
             ui.label(label);
             ui.add(
                 egui::TextEdit::singleline(v)
-                    .desired_width(220.0)
-                    .margin(egui::Margin::symmetric(8.0, 5.0)),
+                    .desired_width(190.0)
+                    .margin(egui::Margin::symmetric(6.0, 3.0)),
             );
             ui.end_row();
         }
@@ -191,7 +191,7 @@ pub(super) fn stick_form(ui: &mut egui::Ui, s: &mut Stick, en: bool, ct: CardThe
     ui.horizontal(|ui| {
         ui.label("X");
         ui.add(egui::DragValue::new(&mut s.x).update_while_editing(false).range(-1000.0..=1000.0).unit());
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         ui.label("Y");
         ui.add(egui::DragValue::new(&mut s.y).update_while_editing(false).range(-1000.0..=1000.0).unit());
     });

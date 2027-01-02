@@ -89,9 +89,14 @@ pub(super) fn apply_theme(ctx: &egui::Context, index: usize) {
     ctx.set_visuals(v);
     ctx.tessellation_options_mut(|t| t.feathering_size_in_pixels = 1.4);
     ctx.style_mut(|s| {
-        s.spacing.button_padding = vec2(9.0, 3.0);
-        s.spacing.item_spacing = vec2(6.0, 5.0);
-        s.spacing.interact_size.y = 24.0;
+        s.spacing.button_padding = vec2(7.0, 2.0);
+        s.spacing.item_spacing = vec2(5.0, 4.0);
+        s.spacing.interact_size.y = 21.0;
+        s.spacing.icon_width = 14.0;
+        for (style, size) in [(egui::TextStyle::Heading, 14.0), (egui::TextStyle::Body, 12.0),
+            (egui::TextStyle::Button, 12.0), (egui::TextStyle::Small, 10.0)] {
+            s.text_styles.insert(style, FontId::proportional(size));
+        }
     });
 }
 

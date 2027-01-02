@@ -45,7 +45,7 @@ impl App {
         let Some(input) = self.input.clone() else {
             let msg = self.t("Buka file dulu", "Open a file first");
             res_box(ui, ct, |ui| {
-                ui.label(egui::RichText::new(msg).size(13.5).color(ct.tx));
+                ui.label(egui::RichText::new(msg).size(12.0).color(ct.tx));
             });
             return;
         };

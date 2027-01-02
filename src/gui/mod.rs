@@ -556,11 +556,14 @@ impl eframe::App for App {
             }
             // Jendela Data merge terbuka di tampilan satu halaman = contoh satu baris data
             let ready = self.data_open && self.neutral && self.input.is_some()
-                && self.file_pages == 1 && !(self.ticket_applied && self.numbered_from.is_some());
+                && (1..=2).contains(&self.file_pages) && !(self.ticket_applied && self.numbered_from.is_some());
             let want = self.ticket.clone().filter(|_| ready).map(|t| (t, self.ticket_row));
             if want != self.live_ticket {
+                // selama contoh masih tampil, sisi yang sedang dilihat jangan dipindah
+                if want.is_none() {
+                    self.sheet = 0;
+                }
                 self.live_ticket = want;
-                self.sheet = 0;
                 self.dirty = true;
             }
         }
@@ -598,6 +601,7 @@ pub fn start() -> Res<()> {
         let mut app = App::new();
         app.updater.auto_check(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        install_tool_font(&cc.egui_ctx);
         cc.egui_ctx.set_zoom_factor(app.zoom);
         Ok(Box::new(app))
     }))

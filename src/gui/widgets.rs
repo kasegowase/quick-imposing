@@ -14,6 +14,41 @@ pub(super) fn panel_widths(screen_w: f32) -> (bool, f32, f32) {
     (true, opsi_w, film_max)
 }
 
+/// Nama keluarga huruf tebal untuk jendela alat
+const TOOL_FAMILY: &str = "alat";
+
+/// Pakai Inter Medium (lisensi OFL, lihat src/font) untuk seluruh tampilan.
+/// Huruf bawaan egui tetap jadi cadangan untuk simbol.
+pub(super) fn install_tool_font(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("inter".to_owned(), egui::FontData::from_static(include_bytes!("../font/Inter-Medium.otf")));
+    let mut list = vec!["inter".to_owned()];
+    list.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
+    fonts.families.insert(egui::FontFamily::Name(TOOL_FAMILY.into()), list.clone());
+    fonts.families.insert(egui::FontFamily::Proportional, list);
+    ctx.set_fonts(fonts);
+}
+
+/// Huruf untuk teks yang dilukis sendiri, ikut keluarga huruf di tempat itu
+fn ui_font(ui: &egui::Ui, size: f32) -> FontId {
+    let family = ui.style().text_styles.get(&egui::TextStyle::Body).map_or(egui::FontFamily::Proportional, |f| f.family.clone());
+    FontId::new(size, family)
+}
+
+/// Huruf tebal dan jarak rapat untuk seluruh isi jendela alat
+fn dense_style(ui: &mut egui::Ui) {
+    let family = egui::FontFamily::Name(TOOL_FAMILY.into());
+    let sizes = [(egui::TextStyle::Heading, 14.0), (egui::TextStyle::Body, 12.0),
+        (egui::TextStyle::Button, 12.0), (egui::TextStyle::Small, 10.0)];
+    for (style, size) in sizes {
+        ui.style_mut().text_styles.insert(style, FontId::new(size, family.clone()));
+    }
+    let s = ui.spacing_mut();
+    s.button_padding = vec2(6.0, 2.0);
+    s.interact_size = vec2(36.0, 20.0);
+    s.icon_width = 14.0;
+}
+
 /// Pilihan bersegmen: semua tombol sama lebar, yang aktif berwarna aksen
 pub(super) fn seg<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, items: &[(T, &str)]) -> bool {
     let mut changed = false;
@@ -21,11 +56,11 @@ pub(super) fn seg<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, items: 
     let side_gap = if compact { 4.0 } else { 8.0 };
     let pad = if compact { 2.0 } else { 3.0 };
     let gap = if compact { 2.0 } else { 3.0 };
-    let btn_h = if compact { 20.0 } else { 22.0 };
+    let btn_h = if compact { 18.0 } else { 20.0 };
     let font = if compact {
-        (9.5 + 2.5 * ((opsi_w - 196.0) / 84.0).clamp(0.0, 1.0)).clamp(9.5, 12.0)
+        (9.0 + 2.0 * ((opsi_w - 196.0) / 84.0).clamp(0.0, 1.0)).clamp(9.0, 11.0)
     } else {
-        12.0
+        11.5
     };
     let width = (ui.available_width() - side_gap).max(40.0);
     let n = items.len() as f32;
@@ -57,7 +92,7 @@ pub(super) fn seg<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, items: 
 
 /// Baris menu selebar popup. `open`: Some kalau bisa dibuka ke bawah.
 pub(super) fn menu_row(ui: &mut egui::Ui, icon: WinIcon, title: &str, open: Option<bool>) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::click());
     let v = ui.visuals();
     let line = if response.hovered() || open == Some(true) {
         Stroke::new(1.0_f32, v.selection.bg_fill)
@@ -69,7 +104,7 @@ pub(super) fn menu_row(ui: &mut egui::Ui, icon: WinIcon, title: &str, open: Opti
     painter.rect(rect, 9.0, v.extreme_bg_color, line);
     let spot = pos2(rect.left() + 18.0, rect.center().y);
     draw_win_icon(painter, spot, icon, accent);
-    painter.text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, title, FontId::proportional(13.0), text);
+    painter.text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, title, FontId::proportional(12.0), text);
     if let Some(open) = open {
         let c = pos2(rect.right() - 14.0, rect.center().y);
         let points = if open {
@@ -87,14 +122,14 @@ pub(super) fn card(ui: &mut egui::Ui, number: usize, title: &str, id: &str, open
     let (compact, opsi_w, _) = panel_widths(ui.ctx().screen_rect().width());
     let s = if compact { ((opsi_w - 196.0) / 84.0).clamp(0.0, 1.0) } else { 1.0 };
     let mut frame = card_frame(ui.style());
-    frame.outer_margin = egui::Margin::symmetric(0.0, if compact { 2.5 } else { 3.0 });
-    frame.inner_margin = egui::Margin::symmetric(if compact { 8.0 } else { 14.0 }, if compact { 4.0 } else { 6.0 });
-    frame.rounding = egui::Rounding::same(if compact { 10.0 } else { 12.0 });
+    frame.outer_margin = egui::Margin::symmetric(0.0, 2.0);
+    frame.inner_margin = egui::Margin::symmetric(if compact { 7.0 } else { 10.0 }, if compact { 3.0 } else { 4.0 });
+    frame.rounding = egui::Rounding::same(10.0);
     frame.shadow = shadow(3.0, 10.0, 45);
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id(id), open);
-        let row_h = if compact { 20.0 } else { 24.0 };
+        let row_h = if compact { 18.0 } else { 20.0 };
         let (rect, click) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), egui::Sense::click());
         if click.clicked() {
             state.toggle(ui);
@@ -107,10 +142,10 @@ pub(super) fn card(ui: &mut egui::Ui, number: usize, title: &str, id: &str, open
         };
         let text = v.widgets.inactive.fg_stroke.color;
         let muted = v.widgets.noninteractive.fg_stroke.color;
-        let badge_r = if compact { 9.0 } else { 11.0 };
-        let num_font = if compact { 9.5 } else { 11.0 };
-        let title_x = if compact { 24.0 } else { 31.0 };
-        let title_font = if compact { 11.5 + 2.5 * s } else { 14.0 };
+        let badge_r = if compact { 8.0 } else { 9.0 };
+        let num_font = if compact { 9.0 } else { 10.0 };
+        let title_x = if compact { 22.0 } else { 26.0 };
+        let title_font = if compact { 11.0 + 2.0 * s } else { 13.0 };
         let center = pos2(rect.left() + badge_r, rect.center().y);
         ui.painter().circle_filled(center, badge_r, badge);
         ui.painter().text(center, Align2::CENTER_CENTER, number.to_string(), FontId::proportional(num_font), ink);
@@ -122,7 +157,7 @@ pub(super) fn card(ui: &mut egui::Ui, number: usize, title: &str, id: &str, open
             vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
         };
         ui.painter().add(egui::Shape::convex_polygon(points, muted, Stroke::NONE));
-        let body_font = if compact { 10.0 + 2.0 * s } else { 12.0 };
+        let body_font = if compact { 9.5 + 2.0 * s } else { 12.0 };
         state.show_body_unindented(ui, |ui| {
             for style in [egui::TextStyle::Body, egui::TextStyle::Button] {
                 ui.style_mut().text_styles.insert(style, FontId::proportional(body_font));
@@ -132,9 +167,9 @@ pub(super) fn card(ui: &mut egui::Ui, number: usize, title: &str, id: &str, open
                 ui.spacing_mut().item_spacing = vec2(3.5, 3.5);
                 ui.spacing_mut().interact_size = vec2(32.0, 20.0);
             }
-            ui.add_space(if compact { 2.0 } else { 4.0 });
+            ui.add_space(2.0);
             body(ui);
-            ui.add_space(if compact { 2.0 } else { 4.0 });
+            ui.add_space(2.0);
         });
     });
 }
@@ -157,8 +192,8 @@ pub(super) fn card_input_style(ui: &mut egui::Ui, ct: CardTheme) {
     v.widgets.open.bg_stroke = Stroke::new(1.0_f32, ct.ac);
     v.selection.bg_fill = ct.ac;
     v.selection.stroke = Stroke::new(1.0_f32, ct.on);
-    ui.spacing_mut().button_padding = vec2(10.0, 5.0);
-    ui.spacing_mut().interact_size.y = 28.0;
+    ui.spacing_mut().button_padding = vec2(7.0, 2.0);
+    ui.spacing_mut().interact_size.y = 22.0;
 }
 
 /// Checkbox bergaya kartu dengan sudut kotak membulat dan warna aksen saat aktif
@@ -191,12 +226,12 @@ pub(super) fn card_box(ui: &mut egui::Ui, ct: CardTheme, body: impl FnOnce(&mut 
     egui::Frame::none()
         .fill(ct.card)
         .stroke(Stroke::new(1.0_f32, ct.ln))
-        .rounding(12.0)
-        .inner_margin(12.0)
+        .rounding(10.0)
+        .inner_margin(8.0)
         .shadow(shadow(4.0, 10.0, 51))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 9.0;
+            ui.spacing_mut().item_spacing.y = 5.0;
             body(ui);
         });
 }
@@ -205,9 +240,9 @@ pub(super) fn card_box(ui: &mut egui::Ui, ct: CardTheme, body: impl FnOnce(&mut 
 pub(super) fn card_h3(ui: &mut egui::Ui, ct: CardTheme, title: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let (bar, _) = ui.allocate_exact_size(vec2(4.0, 16.0), egui::Sense::hover());
+        let (bar, _) = ui.allocate_exact_size(vec2(3.0, 13.0), egui::Sense::hover());
         ui.painter().rect_filled(bar, 2.0, ct.ac);
-        ui.label(egui::RichText::new(title).size(15.0).strong().color(ct.tx));
+        ui.label(egui::RichText::new(title).size(13.0).strong().color(ct.tx));
     });
 }
 
@@ -216,12 +251,12 @@ pub(super) fn res_box(ui: &mut egui::Ui, ct: CardTheme, body: impl FnOnce(&mut e
     egui::Frame::none()
         .fill(ct.res_bg)
         .stroke(Stroke::new(1.0_f32, ct.ac))
-        .rounding(12.0)
-        .inner_margin(12.0)
+        .rounding(10.0)
+        .inner_margin(8.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.spacing_mut().item_spacing.y = 2.0;
                 body(ui);
             });
         });
@@ -230,9 +265,9 @@ pub(super) fn res_box(ui: &mut egui::Ui, ct: CardTheme, body: impl FnOnce(&mut e
 /// Baris form `.f`: label di kiri, DragValue rata kanan di dalam kolom cekung
 pub(super) fn card_drag_row(ui: &mut egui::Ui, ct: CardTheme, label: &str, widget: impl egui::Widget) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).size(13.0).color(ct.tx));
+        ui.label(egui::RichText::new(label).size(12.0).color(ct.tx));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let resp = ui.add_sized([94.0, 28.0], widget);
+            let resp = ui.add_sized([84.0, 22.0], widget);
             paint_inset_top(ui.painter(), resp.rect, 6.0, ct.light);
         });
     });
@@ -241,9 +276,9 @@ pub(super) fn card_drag_row(ui: &mut egui::Ui, ct: CardTheme, label: &str, widge
 /// Baris ringkasan `.f`: label di kiri, angka tebal di kanan
 pub(super) fn card_kv_row(ui: &mut egui::Ui, ct: CardTheme, label: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).size(13.0).color(ct.tx));
+        ui.label(egui::RichText::new(label).size(12.0).color(ct.tx));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(value).size(13.5).strong().color(ct.tx));
+            ui.label(egui::RichText::new(value).size(12.5).strong().color(ct.tx));
         });
     });
 }
@@ -253,7 +288,7 @@ pub(super) fn win_seg_idx(ui: &mut egui::Ui, ct: CardTheme, current: usize, labe
     let mut picked = None;
     let avail = ui.available_width().max(60.0);
     let n = labels.len().max(1) as f32;
-    let pad = 4.0;
+    let pad = 3.0;
     let gap = 3.0;
     let res = egui::Frame::none()
         .fill(ct.inp)
@@ -269,14 +304,14 @@ pub(super) fn win_seg_idx(ui: &mut egui::Ui, ct: CardTheme, current: usize, labe
                 for (i, &label) in labels.iter().enumerate() {
                     let on = i == current;
                     let text = if on {
-                        egui::RichText::new(label).size(13.0).strong().color(ct.on)
+                        egui::RichText::new(label).size(12.0).strong().color(ct.on)
                     } else {
-                        egui::RichText::new(label).size(13.0).color(ct.tx)
+                        egui::RichText::new(label).size(12.0).color(ct.tx)
                     };
                     let sh_idx = ui.painter().add(egui::Shape::Noop);
                     let fill = if on { ct.ac } else { Color32::TRANSPARENT };
                     let btn = egui::Button::new(text).fill(fill).stroke(Stroke::NONE).rounding(8.0);
-                    let resp = ui.add_sized([each, 28.0], btn);
+                    let resp = ui.add_sized([each, 22.0], btn);
                     if on {
                         ui.painter().set(sh_idx, shadow(3.0, 8.0, 85).as_shape(resp.rect, egui::Rounding::same(8.0)));
                     } else if resp.hovered() {
@@ -294,9 +329,9 @@ pub(super) fn win_seg_idx(ui: &mut egui::Ui, ct: CardTheme, current: usize, labe
 
 /// Tombol utama bergradasi aksen (.go)
 pub(super) fn go_button(ui: &mut egui::Ui, ct: CardTheme, label: &str, full_width: bool) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.5), ct.on);
-    let w = if full_width { ui.available_width() } else { (galley.size().x + 32.0).max(76.0) };
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), egui::Sense::click());
+    let galley = ui.painter().layout_no_wrap(label.to_string(), ui_font(ui, 12.5), ct.on);
+    let w = if full_width { ui.available_width() } else { (galley.size().x + 22.0).max(60.0) };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), egui::Sense::click());
     let (top, bot) = if resp.is_pointer_button_down_on() {
         (mix(ct.ac, Color32::BLACK, 0.08), mix(ct.go_bot, Color32::BLACK, 0.12))
     } else if resp.hovered() {
@@ -314,9 +349,9 @@ pub(super) fn go_button(ui: &mut egui::Ui, ct: CardTheme, label: &str, full_widt
 
 /// Tombol sekunder bergaya kotak cekung di dalam kartu
 pub(super) fn card_sec_button(ui: &mut egui::Ui, ct: CardTheme, label: &str) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), ct.tx);
-    let w = (galley.size().x + 26.0).max(76.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), egui::Sense::click());
+    let galley = ui.painter().layout_no_wrap(label.to_string(), ui_font(ui, 12.0), ct.tx);
+    let w = (galley.size().x + 18.0).max(60.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), egui::Sense::click());
     let (fill, stroke) = if resp.hovered() {
         (mix(ct.inp, ct.ac, 0.10), Stroke::new(1.0_f32, ct.ac))
     } else {
@@ -398,31 +433,32 @@ pub(super) fn tool_window(
         ui.set_width(width);
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         // Kepala jendela (header) berwarna gradasi aksen
-        let head_h = 54.0;
+        let head_h = 36.0;
         let (head_rect, _) = ui.allocate_exact_size(vec2(width, head_h), egui::Sense::hover());
         let bg_slot = ui.painter().add(egui::Shape::Noop);
         let sep_slot = ui.painter().add(egui::Shape::Noop);
         // Badge ikon aksen di kiri (30×30)
-        let badge = Rect::from_min_size(pos2(head_rect.left() + 14.0, head_rect.center().y - 15.0), vec2(30.0, 30.0));
+        let badge = Rect::from_min_size(pos2(head_rect.left() + 9.0, head_rect.center().y - 11.0), vec2(22.0, 22.0));
         ui.painter().add(shadow(4.0, 10.0, 68).as_shape(badge, egui::Rounding::same(9.0)));
         ui.painter().rect_filled(badge, 9.0, ct.ac);
         draw_win_icon(ui.painter(), badge.center(), icon, ct.on);
         // Judul jendela
         ui.painter().text(
-            pos2(badge.right() + 10.0, head_rect.center().y),
+            pos2(badge.right() + 8.0, head_rect.center().y),
             Align2::LEFT_CENTER,
             title,
-            FontId::proportional(17.0),
+            FontId::new(14.0, egui::FontFamily::Name(TOOL_FAMILY.into())),
             ct.tx,
         );
         // Isi jendela dalam padding 12px dengan jarak antar kartu 10px
-        let max_h = (ctx.screen_rect().height() - 78.0).max(180.0);
+        let max_h = (ctx.screen_rect().height() - 60.0).max(180.0);
         let render_body = |ui: &mut egui::Ui| {
             egui::Frame::none()
-                .inner_margin(12.0)
+                .inner_margin(8.0)
                 .show(ui, |ui| {
-                    ui.set_width((width - 24.0).max(120.0));
-                    ui.spacing_mut().item_spacing = vec2(6.0, 10.0);
+                    ui.set_width((width - 16.0).max(120.0));
+                    dense_style(ui);
+                    ui.spacing_mut().item_spacing = vec2(5.0, 6.0);
                     body(ui);
                 });
         };
@@ -462,12 +498,12 @@ pub(super) fn tool_window(
                 Stroke::new(1.0_f32, ct.ln),
             ),
         );
-        let close_rect = Rect::from_center_size(pos2(full_head.right() - 26.0, full_head.center().y), vec2(26.0, 26.0));
+        let close_rect = Rect::from_center_size(pos2(full_head.right() - 18.0, full_head.center().y), vec2(22.0, 22.0));
         let close_resp = ui.interact(close_rect, ui.id().with("win_close"), egui::Sense::click());
         if close_resp.hovered() {
             ui.painter().rect_filled(close_rect, 6.0, mix(ct.head_top, ct.tx, 0.12));
         }
-        ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, "×", FontId::proportional(20.0), ct.tx);
+        ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, "×", FontId::proportional(17.0), ct.tx);
         if close_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             *open = false;
         }

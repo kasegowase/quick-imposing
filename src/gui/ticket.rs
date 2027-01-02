@@ -12,7 +12,7 @@ impl App {
         let Some(input) = self.input.clone() else {
             let msg = self.t("Buka file desain dulu", "Open a design file first");
             res_box(ui, ct, |ui| {
-                ui.label(egui::RichText::new(msg).size(13.5).color(ct.tx));
+                ui.label(egui::RichText::new(msg).size(12.0).color(ct.tx));
             });
             return;
         };
@@ -25,6 +25,9 @@ impl App {
         let (mut load, mut go_single, mut do_use, mut do_back, mut do_export) = (false, false, false, false, false);
         let mut pick_folder = false;
         let (mut save_cfg, mut load_cfg) = (false, false);
+
+        let two_sides = self.file_pages == 2;
+        let mut go_side: Option<usize> = None;
 
         card_box(ui, ct, |ui| {
             card_h3(ui, ct, title);
@@ -71,6 +74,17 @@ impl App {
             } else {
                 ui.label(egui::RichText::new(t("Geser kotak di preview; tarik pojoknya untuk ubah ukuran.", "Drag a box in the preview; drag its corner to resize."))
                     .size(12.0).color(ct.note));
+            }
+            if two_sides {
+                ui.horizontal(|ui| {
+                    ui.label(t("Lihat sisi", "View side"));
+                    if card_sec_button(ui, ct, t("Depan", "Front")).clicked() {
+                        go_side = Some(0);
+                    }
+                    if card_sec_button(ui, ct, t("Belakang", "Back")).clicked() {
+                        go_side = Some(1);
+                    }
+                });
             }
             if ticket.fields.iter().any(|f| f.on && f.kind == Kind::Foto) {
                 if card_sec_button(ui, ct, t("Folder foto...", "Photo folder...")).clicked() {
@@ -119,6 +133,19 @@ impl App {
                         ui.selectable_value(&mut f.kind, Kind::Foto, t("Foto", "Photo"));
                     });
                     ui.end_row();
+
+                    // tetap muncul di desain 1 halaman kalau susunan yang dimuat memakai sisi belakang
+                    if two_sides || f.back {
+                        ui.label(t("Sisi", "Side"));
+                        ui.horizontal(|ui| {
+                            for (back, name) in [(false, t("Depan", "Front")), (true, t("Belakang", "Back"))] {
+                                if ui.selectable_value(&mut f.back, back, name).changed() && two_sides {
+                                    go_side = Some(usize::from(back));
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
 
                     ui.label(t("Posisi", "Position"));
                     ui.horizontal(|ui| {
@@ -185,7 +212,7 @@ impl App {
 
                         ui.label("Font");
                         let current = f.custom.as_ref().map_or(engine::FONTS[f.font], |c| c.name.as_str()).to_string();
-                        egui::ComboBox::from_id_salt(("font_tiket", i)).selected_text(current).width(240.0)
+                        egui::ComboBox::from_id_salt(("font_tiket", i)).selected_text(current).width(190.0)
                             .show_ui(ui, |ui| {
                                 for (n, font) in engine::FONTS.iter().enumerate() {
                                     if ui.selectable_label(f.custom.is_none() && f.font == n, *font).clicked() {
@@ -295,6 +322,9 @@ impl App {
 
         if go_single {
             (self.neutral, self.manual_on, self.sheet, self.dirty) = (true, false, 0, true);
+        }
+        if let Some(side) = go_side {
+            (self.neutral, self.manual_on, self.sheet, self.dirty) = (true, false, side, true);
         }
         if load {
             self.load_csv();
@@ -437,10 +467,11 @@ impl App {
 
     /// Kotak field di atas preview satu halaman; ditarik untuk memindah
     pub(super) fn ticket_overlay(&mut self, ui: &mut egui::Ui, index: usize, area: Rect, k: f32) {
-        if !self.neutral || index != 0 || self.live_ticket.is_none() {
+        if !self.neutral || index > 1 || self.live_ticket.is_none() {
             return;
         }
-        let Some(&(w, h)) = self.page_sizes.first() else { return };
+        // halaman 1 = depan, halaman 2 = belakang
+        let Some(&(w, h)) = self.page_sizes.get(index) else { return };
         // letak desain di lembar preview, hitungannya sama dengan Sheet::place
         let o = self.single_opts();
         let (pad, b) = (crate::single_pad(o) * MM, o.bleed * MM);
@@ -462,7 +493,7 @@ impl App {
         // piksel layar per mm desain
         let (ux, uy) = (MM * sx * px, MM * sy * px);
         for i in 0..ticket.fields.len() {
-            if !ticket.fields[i].on {
+            if !ticket.fields[i].on || ticket.fields[i].back != (index == 1) {
                 continue;
             }
             let [bx, by, bw, bh] = ticket.bounds(row, i);

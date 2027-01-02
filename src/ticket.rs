@@ -91,6 +91,7 @@ pub struct Field {
     pub lock: bool,   // ukuran diubah proporsional
     pub stretch: f32, // lebar huruf, 1.0 = asli
     pub kind: Kind,
+    pub back: bool, // dicetak di halaman belakang (desain 2 halaman)
     pub code: Symbology, // jenis barcode
     pub w: f32,      // lebar barcode atau foto (mm)
     pub h: f32,      // tinggi (mm); y = tepi bawah
@@ -112,7 +113,7 @@ impl Ticket {
             let kept = old.and_then(|o| o.table.head.iter().position(|n| n == name).map(|i| o.fields[i].clone()));
             kept.unwrap_or_else(|| {
                 let text = Field { on: true, x: w / 2.0, y: 0.0, size: 10.0, font: 0, custom: None, rata: Rata::Tengah, lock: true,
-                    stretch: 1.0, kind: Kind::Teks, code: Symbology::Code128, w: (w * 0.6).min(40.0), h: 10.0, label: true };
+                    stretch: 1.0, back: false, kind: Kind::Teks, code: Symbology::Code128, w: (w * 0.6).min(40.0), h: 10.0, label: true };
                 if name.eq_ignore_ascii_case("foto") {
                     return Field { kind: Kind::Foto, x: w * 0.18, y: h - 4.0, w: 20.0, h: 25.0, ..text };
                 }
@@ -215,6 +216,7 @@ impl Ticket {
         let fields: Vec<Value> = self.table.head.iter().zip(&self.fields).map(|(name, f)| json!({
             "name": name,
             "on": f.on,
+            "side": if f.back { "belakang" } else { "depan" },
             "kind": KINDS.iter().find(|k| k.0 == f.kind).map(|k| k.1),
             "symbology": barcode::ALL.iter().find(|c| c.0 == f.code).map(|c| c.2),
             "x": f.x,
@@ -261,6 +263,8 @@ impl Ticket {
             let num = |id: &str, old: f32| v[id].as_f64().map(|n| n as f32).filter(|n| n.is_finite()).unwrap_or(old);
             let flag = |id: &str, old: bool| v[id].as_bool().unwrap_or(old);
             f.on = flag("on", f.on);
+            // file lama belum menyimpan sisi: depan
+            f.back = v["side"].as_str() == Some("belakang");
             f.lock = flag("lock", f.lock);
             f.label = flag("label", f.label);
             f.x = num("x", f.x);
@@ -497,8 +501,11 @@ fn show(text: &str, font: &str, size: f32, stretch: f32, x: f32, y: f32) -> Stri
 /// `only`: hanya baris itu (untuk preview)
 pub fn export(design: &str, output: &str, t: &Ticket, only: Option<usize>) -> Res<()> {
     let (mut doc, ids) = open_doc(design)?;
-    if ids.len() != 1 {
-        return Err("desain data merge harus 1 halaman".into());
+    if !(1..=2).contains(&ids.len()) {
+        return Err("desain data merge harus 1 halaman (depan) atau 2 halaman (depan-belakang)".into());
+    }
+    if only.is_none() && ids.len() == 1 && t.fields.iter().any(|f| f.on && f.back) {
+        return Err("ada kolom di sisi Belakang, tapi desainnya cuma 1 halaman".into());
     }
     let rows: Vec<usize> = match only {
         Some(i) => vec![i.min(t.table.rows.len().saturating_sub(1))],
@@ -516,7 +523,10 @@ pub fn export(design: &str, output: &str, t: &Ticket, only: Option<usize>) -> Re
             return Err(format!("{} foto tidak ditemukan (baris data {})", lost.len(), list.join(", ")).into());
         }
     }
-    let page = to_xobject(&mut doc, ids[0])?;
+    let mut pages = Vec::new();
+    for &id in &ids {
+        pages.push(to_xobject(&mut doc, id)?);
+    }
     let mut fonts = Dictionary::new();
     for (i, base) in BASE.iter().enumerate() {
         let id = doc.add_object(dictionary! {
@@ -536,102 +546,105 @@ pub fn export(design: &str, output: &str, t: &Ticket, only: Option<usize>) -> Re
     // foto yang sama dengan ukuran sama cukup disimpan sekali
     let mut saved: HashMap<(PathBuf, u32, u32), ObjectId> = HashMap::new();
     for row in rows {
-        let mut ops = String::new();
-        let mut images = Dictionary::new();
-        for (col, f) in t.fields.iter().enumerate() {
-            let text = t.value(row, col);
-            if !f.on || text.is_empty() {
-                continue;
-            }
-            let font = if f.custom.is_some() { format!("S{col}") } else { format!("T{}", f.font.min(BASE.len() - 1)) };
-            let [left, _, wide, _] = t.bounds(row, col);
-            let (left, wide, y) = (left * MM, wide * MM, page.h - f.y * MM);
-            if f.kind == Kind::Foto {
-                let (x, tall) = (left, f.h * MM);
-                let key = t.folder.find(&text).map(|p| (p.clone(), f.w.to_bits(), f.h.to_bits()));
-                let id = match key {
-                    Some(key) => match saved.get(&key) {
-                        Some(&id) => Some(id),
-                        None => match photo(&key.0, (f.w, f.h)) {
-                            Ok(stream) => {
-                                let id = doc.add_object(stream);
-                                saved.insert(key, id);
-                                Some(id)
-                            }
-                            Err(e) if only.is_none() => return Err(format!("foto {text}: {e}").into()),
-                            Err(_) => None,
+        // urutan hasil: depan, belakang, depan, belakang, ...
+        for (side, page) in pages.iter().enumerate() {
+            let mut ops = String::new();
+            let mut images = Dictionary::new();
+            for (col, f) in t.fields.iter().enumerate() {
+                let text = t.value(row, col);
+                if !f.on || text.is_empty() || f.back != (side == 1) {
+                    continue;
+                }
+                let font = if f.custom.is_some() { format!("S{col}") } else { format!("T{}", f.font.min(BASE.len() - 1)) };
+                let [left, _, wide, _] = t.bounds(row, col);
+                let (left, wide, y) = (left * MM, wide * MM, page.h - f.y * MM);
+                if f.kind == Kind::Foto {
+                    let (x, tall) = (left, f.h * MM);
+                    let key = t.folder.find(&text).map(|p| (p.clone(), f.w.to_bits(), f.h.to_bits()));
+                    let id = match key {
+                        Some(key) => match saved.get(&key) {
+                            Some(&id) => Some(id),
+                            None => match photo(&key.0, (f.w, f.h)) {
+                                Ok(stream) => {
+                                    let id = doc.add_object(stream);
+                                    saved.insert(key, id);
+                                    Some(id)
+                                }
+                                Err(e) if only.is_none() => return Err(format!("foto {text}: {e}").into()),
+                                Err(_) => None,
+                            },
                         },
-                    },
-                    None => None,
+                        None => None,
+                    };
+                    match id {
+                        Some(id) => {
+                            let name = format!("I{}", id.0);
+                            ops += &format!("q {wide} 0 0 {tall} {x} {y} cm /{name} Do Q\n");
+                            images.set(name, id);
+                        }
+                        // cuma bisa terjadi di preview: kotak abu-abu
+                        None => ops += &format!("0 0 0 0.15 k {x} {y} {wide} {tall} re f\n"),
+                    }
+                    continue;
+                }
+                if f.kind == Kind::Teks {
+                    ops += &show(&text, &font, f.size, f.stretch, left, y);
+                    continue;
+                }
+                let Some(code) = barcode::encode(f.code, &text) else { continue };
+                let module = wide / code.modules as f32;
+                let quiet = module * code.quiet as f32;
+                let (tall, gap) = if f.is_qr() { (wide, wide * QR_GAP) } else { (f.h * MM, 0.0) };
+                let drop = match (f.label, f.is_qr()) {
+                    (true, _) => f.size + gap,
+                    (false, true) => quiet,
+                    (false, false) => 1.0,
                 };
-                match id {
-                    Some(id) => {
-                        let name = format!("I{}", id.0);
-                        ops += &format!("q {wide} 0 0 {tall} {x} {y} cm /{name} Do Q\n");
-                        images.set(name, id);
+                let above = if f.is_qr() { quiet } else { 1.0 };
+                // alas putih dengan ruang kosong supaya bisa discan
+                ops += &format!("0 0 0 0 k {} {} {} {} re f\n",
+                    left - quiet, y - drop, wide + 2.0 * quiet, tall + drop + above);
+                ops += "0 0 0 1 k\n";
+                match &code.shape {
+                    Shape::Bars(bars) => {
+                        for &(at, n) in bars {
+                            ops += &format!("{} {y} {} {tall} re\n", left + at as f32 * module, n as f32 * module);
+                        }
                     }
-                    // cuma bisa terjadi di preview: kotak abu-abu
-                    None => ops += &format!("0 0 0 0.15 k {x} {y} {wide} {tall} re f\n"),
-                }
-                continue;
-            }
-            if f.kind == Kind::Teks {
-                ops += &show(&text, &font, f.size, f.stretch, left, y);
-                continue;
-            }
-            let Some(code) = barcode::encode(f.code, &text) else { continue };
-            let module = wide / code.modules as f32;
-            let quiet = module * code.quiet as f32;
-            let (tall, gap) = if f.is_qr() { (wide, wide * QR_GAP) } else { (f.h * MM, 0.0) };
-            let drop = match (f.label, f.is_qr()) {
-                (true, _) => f.size + gap,
-                (false, true) => quiet,
-                (false, false) => 1.0,
-            };
-            let above = if f.is_qr() { quiet } else { 1.0 };
-            // alas putih dengan ruang kosong supaya bisa discan
-            ops += &format!("0 0 0 0 k {} {} {} {} re f\n",
-                left - quiet, y - drop, wide + 2.0 * quiet, tall + drop + above);
-            ops += "0 0 0 1 k\n";
-            match &code.shape {
-                Shape::Bars(bars) => {
-                    for &(at, n) in bars {
-                        ops += &format!("{} {y} {} {tall} re\n", left + at as f32 * module, n as f32 * module);
-                    }
-                }
-                Shape::Matrix(dots) => {
-                    // kotak hitam bersebelahan digabung supaya tidak ada garis rambut
-                    for (r, line) in dots.chunks(code.modules as usize).enumerate() {
-                        let low = y + tall - (r + 1) as f32 * module;
-                        let mut c = 0;
-                        while c < line.len() {
-                            let run = line[c..].iter().take_while(|&&d| d).count();
-                            if run > 0 {
-                                ops += &format!("{} {low} {} {module} re\n", left + c as f32 * module, run as f32 * module);
+                    Shape::Matrix(dots) => {
+                        // kotak hitam bersebelahan digabung supaya tidak ada garis rambut
+                        for (r, line) in dots.chunks(code.modules as usize).enumerate() {
+                            let low = y + tall - (r + 1) as f32 * module;
+                            let mut c = 0;
+                            while c < line.len() {
+                                let run = line[c..].iter().take_while(|&&d| d).count();
+                                if run > 0 {
+                                    ops += &format!("{} {low} {} {module} re\n", left + c as f32 * module, run as f32 * module);
+                                }
+                                c += run.max(1);
                             }
-                            c += run.max(1);
                         }
                     }
                 }
+                ops += "f\n";
+                if f.label {
+                    let x = left + (wide - f.width(&code.label) * f.size) / 2.0;
+                    ops += &show(&code.label, &font, f.size, 1.0, x, y - gap - f.size * 0.85);
+                }
             }
-            ops += "f\n";
-            if f.label {
-                let x = left + (wide - f.width(&code.label) * f.size) / 2.0;
-                ops += &show(&code.label, &font, f.size, 1.0, x, y - gap - f.size * 0.85);
-            }
+            // teks dibungkus sendiri supaya font-nya tidak bentrok dengan punya desain
+            let layer = doc.add_object(Stream::new(dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![Object::from(0), 0.into(), page.w.into(), page.h.into()],
+                "Resources" => dictionary! { "Font" => fonts.clone(), "XObject" => images },
+            }, ops.into_bytes()));
+            let mut sheet = Sheet { size: Some((page.w, page.h)), ..Default::default() };
+            let (design_name, text_name) = (format!("P{}", page.id.0), format!("T{}", layer.0));
+            sheet.ops += &format!("q /{design_name} Do Q\nq /{text_name} Do Q\n");
+            sheet.xobjects.set(design_name, page.id);
+            sheet.xobjects.set(text_name, layer);
+            sheets.push(sheet);
         }
-        // teks dibungkus sendiri supaya font-nya tidak bentrok dengan punya desain
-        let layer = doc.add_object(Stream::new(dictionary! {
-            "Type" => "XObject", "Subtype" => "Form",
-            "BBox" => vec![Object::from(0), 0.into(), page.w.into(), page.h.into()],
-            "Resources" => dictionary! { "Font" => fonts.clone(), "XObject" => images },
-        }, ops.into_bytes()));
-        let mut sheet = Sheet { size: Some((page.w, page.h)), ..Default::default() };
-        let (design_name, text_name) = (format!("P{}", page.id.0), format!("T{}", layer.0));
-        sheet.ops += &format!("q /{design_name} Do Q\nq /{text_name} Do Q\n");
-        sheet.xobjects.set(design_name, page.id);
-        sheet.xobjects.set(text_name, layer);
-        sheets.push(sheet);
     }
     write(doc, sheets, 0.0, 0.0, output)
 }
@@ -732,11 +745,31 @@ mod susunan_tests {
     }
 
     #[test]
+    fn bolak_balik_berurutan_depan_belakang() {
+        let dir = std::env::temp_dir().join(format!("qi-sisi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (one, two, out) = (dir.join("satu.pdf"), dir.join("dua.pdf"), dir.join("hasil.pdf"));
+        let blank = || Sheet { size: Some((243.0, 153.0)), ..Default::default() };
+        write(lopdf::Document::with_version("1.5"), vec![blank()], 0.0, 0.0, &one.to_string_lossy()).unwrap();
+        write(lopdf::Document::with_version("1.5"), vec![blank(), blank()], 0.0, 0.0, &two.to_string_lossy()).unwrap();
+        let mut t = ticket("nama,nomor\nAni,1\nBudi,2\nCici,3");
+        t.fields[1].back = true;
+        let out_name = out.to_string_lossy();
+        export(&two.to_string_lossy(), &out_name, &t, None).unwrap();
+        assert_eq!(lopdf::Document::load(&out).unwrap().get_pages().len(), 6);
+        export(&two.to_string_lossy(), &out_name, &t, Some(1)).unwrap();
+        assert_eq!(lopdf::Document::load(&out).unwrap().get_pages().len(), 2);
+        assert!(export(&one.to_string_lossy(), &out_name, &t, None).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn simpan_lalu_muat_sama_walau_urutan_kolom_beda() {
         let mut a = ticket("nama,kode,foto\nAni,A1,a.jpg");
         a.fields[0] = Field { x: 12.3, y: 8.7, size: 14.5, font: 1, rata: Rata::Kiri, lock: false, stretch: 1.4, ..a.fields[0].clone() };
         a.fields[1] = Field { kind: Kind::Barcode, code: Symbology::Ean13, w: 33.0, h: 9.0, label: false, ..a.fields[1].clone() };
         a.fields[2].on = false;
+        a.fields[1].back = true;
         let mut b = ticket("Foto,Nama,KODE\nb.jpg,Budi,B2");
         let got = b.apply_file(&a.to_file((90.0, 55.0)), (90.0, 55.0), |_| None).unwrap();
         assert!(b.fields[0] == a.fields[2] && b.fields[1] == a.fields[0] && b.fields[2] == a.fields[1]);
