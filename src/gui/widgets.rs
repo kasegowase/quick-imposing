@@ -14,6 +14,17 @@ pub(super) fn panel_widths(screen_w: f32) -> (bool, f32, f32) {
     (true, opsi_w, film_max)
 }
 
+/// Lebar panel kiri: otomatis kalau belum pernah digeser (`chosen` = 0),
+/// selain itu pilihan pengguna, dibatasi supaya preview tetap kebagian tempat
+pub(super) fn side_width(screen_w: f32, chosen: f32) -> f32 {
+    let (_, auto, _) = panel_widths(screen_w);
+    if chosen <= 0.0 {
+        return auto;
+    }
+    let min = auto.min(220.0);
+    chosen.clamp(min, (screen_w * 0.4).min(440.0).max(min))
+}
+
 /// Nama keluarga huruf tebal untuk jendela alat
 const TOOL_FAMILY: &str = "alat";
 

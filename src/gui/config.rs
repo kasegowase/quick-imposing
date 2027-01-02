@@ -40,6 +40,11 @@ pub(super) fn thumb_file() -> PathBuf {
     config().with_file_name("quick-imposing-thumb")
 }
 
+/// Lebar panel kiri pilihan pengguna
+pub(super) fn side_file() -> PathBuf {
+    config().with_file_name("quick-imposing-side")
+}
+
 pub(super) fn unit_file() -> PathBuf {
     config().with_file_name("quick-imposing-unit")
 }

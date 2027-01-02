@@ -8,7 +8,8 @@ impl App {
         let mut changed = false;
         egui::SidePanel::left("opsi").show_separator_line(false)
             .frame(egui::Frame::none().inner_margin(egui::Margin { left: opsi_pad_x, right: opsi_pad_x, top: 4.0, bottom: 0.0 })).exact_width(opsi_w).resizable(false).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            let inside = ui.max_rect();
+            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 // baris "label + angka mm"
                 let mm = |ui: &mut egui::Ui, label: &str, v: &mut f32, min: f32, max: f32| {
                     ui.label(label);
@@ -263,6 +264,31 @@ impl App {
                     });
                 });
             });
+
+            // tepi kanan panel bisa digeser; klik dua kali kembali otomatis
+            let edge = inside.right() + opsi_pad_x - 2.0;
+            let grip = Rect::from_x_y_ranges(edge - 4.0..=edge + 2.0, inside.y_range());
+            let response = ui.interact(grip, egui::Id::new("geser_panel_kiri"), egui::Sense::click_and_drag());
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                let color = ui.visuals().selection.bg_fill;
+                ui.painter().vline(edge, inside.y_range(), Stroke::new(2.0_f32, color));
+            }
+            if response.dragged() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let wanted = pos.x - (inside.left() - opsi_pad_x);
+                    // disimpan yang sudah dibatasi supaya geser balik langsung terasa
+                    self.side_chosen = side_width(ui.ctx().screen_rect().width(), wanted.max(1.0));
+                    ui.ctx().request_repaint();
+                }
+            }
+            if response.double_clicked() {
+                self.side_chosen = 0.0;
+                let _ = std::fs::remove_file(side_file());
+                ui.ctx().request_repaint();
+            } else if response.drag_stopped() {
+                let _ = std::fs::write(side_file(), self.side_chosen.to_string());
+            }
         });
         changed
     }

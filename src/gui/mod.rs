@@ -97,6 +97,7 @@ struct App {
     edited_from: Option<PathBuf>, // file asli sebelum diubah Page tools
     pt: pages::PageTools,
     thumb_width: f32,
+    side_chosen: f32, // lebar panel kiri pilihan pengguna, 0 = otomatis
     thumbs: HashMap<usize, Option<egui::TextureHandle>>,
     thumb_busy: bool,
     thumb_tx: Sender<(u32, usize, Result<egui::ColorImage, String>)>,
@@ -156,6 +157,7 @@ impl App {
             sheet_stick: Stick { anchor: 3, x: 3.0, y: 3.0, size: 8.0, digits: 2, ..Stick::default() },
             numbered_from: None, edited_from: None, pt: Default::default(),
             thumb_width: std::fs::read_to_string(thumb_file()).ok().and_then(|w| w.trim().parse().ok()).unwrap_or(150.0),
+            side_chosen: std::fs::read_to_string(side_file()).ok().and_then(|w| w.trim().parse().ok()).unwrap_or(0.0),
             thumbs: HashMap::new(), thumb_busy: false, thumb_tx, thumb_rx, menu: false, preset_open: false, settings_open: false, menu_anchor: Rect::NOTHING, link: true, focus: None, margins: [0.0; 4],
             page_sizes: Vec::new(), bleed_status: String::new(), gen_busy: false, gen_tx, gen_rx,
             ready_pdf: None, stale_pdfs: Vec::new(), numbered_tmp: None,
@@ -509,7 +511,8 @@ impl eframe::App for App {
 
         self.tools_popup(ctx);
 
-        let (compact, opsi_w, _) = panel_widths(ctx.screen_rect().width());
+        let (compact, _, _) = panel_widths(ctx.screen_rect().width());
+        let opsi_w = side_width(ctx.screen_rect().width(), self.side_chosen);
         let opsi_pad_x = if compact { 4.0 } else { 6.0 };
 
         let p0 = self.sheet_plan();
