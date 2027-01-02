@@ -38,6 +38,46 @@ pub struct Table {
     pub rows: Vec<Vec<String>>,
 }
 
+/// Yang dilakukan kalau teks lebih lebar dari batas kotaknya
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Over {
+    Kecil,  // ukuran huruf diperkecil
+    Gepeng, // lebar huruf dirapatkan
+    Baris,  // turun baris per kata
+}
+
+const OVERS: [(Over, &str); 3] = [(Over::Kecil, "kecil"), (Over::Gepeng, "gepeng"), (Over::Baris, "baris")];
+
+/// Susunan satu teks setelah disesuaikan dengan batas kotaknya
+pub struct Layout {
+    pub lines: Vec<String>,
+    pub size: f32,
+    pub stretch: f32,
+    pub shrunk: bool, // dikecilkan atau dirapatkan
+    pub over: bool,   // tetap tidak muat walau sudah di batas paling kecil
+}
+
+/// Jarak antar baris, kali ukuran huruf
+const LEADING: f32 = 1.2;
+
+/// Potong per kata; kata yang lebih lebar dari batas berdiri sendiri
+fn wrap(text: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if fits(&format!("{line} {word}")) => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Rata {
     Kiri,
@@ -94,6 +134,11 @@ pub struct Field {
     pub kind: Kind,
     pub back: bool, // dicetak di halaman belakang (desain 2 halaman)
     pub fit: Fit,   // cara foto mengisi kotaknya
+    pub max_w: f32,     // batas lebar teks dalam mm, 0 = tanpa batas
+    pub over: Over,     // kalau teks melewati batas
+    pub max_lines: u8,  // untuk Over::Baris
+    pub min_size: f32,  // ukuran huruf paling kecil saat disesuaikan (pt)
+    pub pos: (f32, f32), // mode Penuhi: bagian foto yang dipertahankan (0 = kiri/atas, 1 = kanan/bawah)
     pub code: Symbology, // jenis barcode
     pub w: f32,      // lebar barcode atau foto (mm)
     pub h: f32,      // tinggi (mm); y = tepi bawah
@@ -115,7 +160,7 @@ impl Ticket {
             let kept = old.and_then(|o| o.table.head.iter().position(|n| n == name).map(|i| o.fields[i].clone()));
             kept.unwrap_or_else(|| {
                 let text = Field { on: true, x: w / 2.0, y: 0.0, size: 10.0, font: 0, custom: None, rata: Rata::Tengah, lock: true,
-                    stretch: 1.0, back: false, fit: Fit::Muat, kind: Kind::Teks, code: Symbology::Code128, w: (w * 0.6).min(40.0), h: 10.0, label: true };
+                    stretch: 1.0, back: false, fit: Fit::Muat, pos: (0.5, 0.5), max_w: 0.0, over: Over::Kecil, max_lines: 2, min_size: 5.0, kind: Kind::Teks, code: Symbology::Code128, w: (w * 0.6).min(40.0), h: 10.0, label: true };
                 if name.eq_ignore_ascii_case("foto") {
                     return Field { kind: Kind::Foto, x: w * 0.18, y: h - 4.0, w: 20.0, h: 25.0, ..text };
                 }
@@ -150,11 +195,36 @@ impl Ticket {
             } else {
                 (f.w, f.y - f.h, f.h + extra)
             }
+        } else if f.max_w > 0.0 {
+            let lay = f.fit_text(&self.value(row, col));
+            let line = lay.size / MM;
+            let more = lay.lines.len().saturating_sub(1) as f32 * LEADING;
+            (f.max_w, f.y - line * 0.8, line * (1.0 + more))
         } else {
             let wide = f.width(&self.value(row, col)) * line * f.stretch;
             (wide.max(line), f.y - line * 0.8, line)
         };
         [f.x - wide * f.rata.part(), top, wide, tall]
+    }
+
+    /// (baris yang teksnya dikecilkan, baris yang tetap tidak muat)
+    pub fn squeezed(&self) -> (Vec<usize>, Vec<usize>) {
+        let (mut small, mut over) = (Vec::new(), Vec::new());
+        for row in 0..self.table.rows.len() {
+            let mut found = (false, false);
+            for (col, f) in self.fields.iter().enumerate() {
+                if f.on && f.kind == Kind::Teks && f.max_w > 0.0 {
+                    let lay = f.fit_text(&self.value(row, col));
+                    found = (found.0 || lay.shrunk, found.1 || lay.over);
+                }
+            }
+            if found.1 {
+                over.push(row + 1);
+            } else if found.0 {
+                small.push(row + 1);
+            }
+        }
+        (small, over)
     }
 
     /// Nomor baris yang nama fotonya tidak ada di folder (sel kosong dilewati)
@@ -230,6 +300,12 @@ impl Ticket {
             "system_font": f.custom.as_ref().map(|c| c.name.as_str()),
             "align": RATAS.iter().find(|r| r.0 == f.rata).map(|r| r.1),
             "lock": f.lock,
+            "max_width": f.max_w,
+            "overflow": OVERS.iter().find(|o| o.0 == f.over).map(|o| o.1),
+            "max_lines": f.max_lines,
+            "min_size": f.min_size,
+            "pos_x": f.pos.0,
+            "pos_y": f.pos.1,
             "fit": FITS.iter().find(|x| x.0 == f.fit).map(|x| x.1),
             "stretch": f.stretch,
             "label": f.label,
@@ -272,6 +348,11 @@ impl Ticket {
             // file lama belum menyimpan cara isi foto: muat utuh
             f.fit = FITS.iter().find(|x| v["fit"].as_str() == Some(x.1)).map_or(Fit::Muat, |x| x.0);
             f.label = flag("label", f.label);
+            f.max_w = num("max_width", 0.0).clamp(0.0, 300.0);
+            f.over = OVERS.iter().find(|o| v["overflow"].as_str() == Some(o.1)).map_or(Over::Kecil, |o| o.0);
+            f.max_lines = v["max_lines"].as_u64().map_or(2, |n| n.clamp(1, 6) as u8);
+            f.min_size = num("min_size", 5.0).clamp(3.0, 200.0);
+            f.pos = (num("pos_x", 0.5).clamp(0.0, 1.0), num("pos_y", 0.5).clamp(0.0, 1.0));
             f.x = num("x", f.x);
             f.y = num("y", f.y);
             f.w = num("w", f.w).clamp(5.0, 300.0);
@@ -318,6 +399,46 @@ impl Ticket {
 const QR_GAP: f32 = 0.2;
 
 impl Field {
+    /// Baris, ukuran, dan lebar huruf yang benar-benar dicetak
+    pub fn fit_text(&self, text: &str) -> Layout {
+        let (mut size, mut stretch) = (self.size, self.stretch);
+        let mut lines = vec![text.to_string()];
+        if self.max_w <= 0.0 {
+            return Layout { lines, size, stretch, shrunk: false, over: false };
+        }
+        let limit = self.max_w * MM;
+        let floor = self.min_size.min(self.size);
+        let wide = self.width(text); // pada 1 pt, tanpa peregangan
+        match self.over {
+            Over::Kecil => {
+                let need = limit / (wide * size * stretch);
+                if need < 1.0 {
+                    size = (size * need).max(floor);
+                }
+            }
+            Over::Gepeng => {
+                let need = limit / (wide * size * stretch);
+                if need < 1.0 {
+                    // dirapatkan sampai separuhnya saja; sisanya baru dikecilkan
+                    stretch *= need.max(0.5);
+                    size = (limit / (wide * stretch)).min(size).max(floor);
+                }
+            }
+            Over::Baris => loop {
+                let fits = |s: &str| self.width(s) * size * stretch <= limit + 0.01;
+                lines = wrap(text, fits);
+                let done = lines.len() <= usize::from(self.max_lines.max(1)) && lines.iter().all(|l| fits(l));
+                if done || size <= floor {
+                    break;
+                }
+                size = (size - 0.25).max(floor);
+            },
+        }
+        let too_wide = lines.iter().any(|l| self.width(l) * size * stretch > limit + 0.01);
+        let too_many = self.over == Over::Baris && lines.len() > usize::from(self.max_lines.max(1));
+        Layout { lines, size, stretch, shrunk: size < self.size || stretch < self.stretch, over: too_wide || too_many }
+    }
+
     pub fn is_qr(&self) -> bool {
         self.kind == Kind::Barcode && self.code == Symbology::Qr
     }
@@ -461,7 +582,7 @@ pub fn width(text: &str, font: usize) -> f32 {
 }
 
 /// Putar sesuai EXIF, potong tengah seukuran kotak, kecilkan ke 300 dpi, simpan JPEG
-fn photo(path: &Path, (w, h): (f32, f32), fit: Fit) -> Res<Stream> {
+fn photo(path: &Path, (w, h): (f32, f32), fit: Fit, (px, py): (f32, f32)) -> Res<Stream> {
     let data = std::fs::read(path)?;
     let turn = jpeg_info(&data).map_or(1, |i| i.5);
     let mut img = image::load_from_memory(&data)?;
@@ -481,7 +602,8 @@ fn photo(path: &Path, (w, h): (f32, f32), fit: Fit) -> Res<Stream> {
         let (iw, ih) = (img.width() as f32, img.height() as f32);
         let (cw, ch) = if iw / ih > w / h { (ih * w / h, ih) } else { (iw, iw * h / w) };
         let (cw, ch) = ((cw.round() as u32).max(1), (ch.round() as u32).max(1));
-        img = img.crop_imm((img.width() - cw.min(img.width())) / 2, (img.height() - ch.min(img.height())) / 2, cw, ch);
+        let spare = |all: u32, cut: u32, at: f32| ((all - cut.min(all)) as f32 * at.clamp(0.0, 1.0)).round() as u32;
+        img = img.crop_imm(spare(img.width(), cw, px), spare(img.height(), ch, py), cw, ch);
         if img.width() > tw {
             img = img.resize_exact(tw, th, FilterType::Lanczos3);
         }
@@ -558,7 +680,7 @@ pub fn export(design: &str, output: &str, t: &Ticket, only: Option<usize>) -> Re
     }
     let mut sheets = Vec::new();
     // foto yang sama dengan ukuran sama cukup disimpan sekali
-    let mut saved: HashMap<(PathBuf, u32, u32, &str), (ObjectId, f32, f32)> = HashMap::new();
+    let mut saved: HashMap<(PathBuf, [u32; 4], &str), (ObjectId, f32, f32)> = HashMap::new();
     for row in rows {
         // urutan hasil: depan, belakang, depan, belakang, ...
         for (side, page) in pages.iter().enumerate() {
@@ -575,11 +697,11 @@ pub fn export(design: &str, output: &str, t: &Ticket, only: Option<usize>) -> Re
                 if f.kind == Kind::Foto {
                     let tall = f.h * MM;
                     let how = FITS.iter().find(|x| x.0 == f.fit).map_or("", |x| x.1);
-                    let key = t.folder.find(&text).map(|p| (p.clone(), f.w.to_bits(), f.h.to_bits(), how));
+                    let key = t.folder.find(&text).map(|p| (p.clone(), [f.w, f.h, f.pos.0, f.pos.1].map(f32::to_bits), how));
                     let found = match key {
                         Some(key) => match saved.get(&key) {
                             Some(&known) => Some(known),
-                            None => match photo(&key.0, (f.w, f.h), f.fit) {
+                            None => match photo(&key.0, (f.w, f.h), f.fit, f.pos) {
                                 Ok(stream) => {
                                     let px = |k: &[u8]| stream.dict.get(k).and_then(Object::as_i64).unwrap_or(1) as f32;
                                     let (iw, ih) = (px(b"Width"), px(b"Height"));
@@ -613,7 +735,12 @@ pub fn export(design: &str, output: &str, t: &Ticket, only: Option<usize>) -> Re
                     continue;
                 }
                 if f.kind == Kind::Teks {
-                    ops += &show(&text, &font, f.size, f.stretch, left, y);
+                    let lay = f.fit_text(&text);
+                    let anchor = left + wide * f.rata.part();
+                    for (n, line) in lay.lines.iter().enumerate() {
+                        let x = anchor - f.width(line) * lay.size * lay.stretch * f.rata.part();
+                        ops += &show(line, &font, lay.size, lay.stretch, x, y - n as f32 * lay.size * LEADING);
+                    }
                     continue;
                 }
                 let Some(code) = barcode::encode(f.code, &text) else { continue };
@@ -733,10 +860,19 @@ mod tests {
         assert!(t.missing().is_empty());
         // foto 600 x 400 di kotak 20 x 25 mm
         for (fit, want) in [(Fit::Potong, (236, 295)), (Fit::Tarik, (236, 295)), (Fit::Muat, (236, 157))] {
-            let got = photo(&dir.join("a.jpg"), (20.0, 25.0), fit).unwrap();
+            let got = photo(&dir.join("a.jpg"), (20.0, 25.0), fit, (0.5, 0.5)).unwrap();
             let side = |k: &[u8]| got.dict.get(k).unwrap().as_i64().unwrap();
             assert_eq!((side(b"Width"), side(b"Height")), want);
         }
+        // atas hitam, bawah putih: posisi 0 mempertahankan atas, 1 mempertahankan bawah
+        image::RgbImage::from_fn(600, 400, |_, y| image::Rgb([if y < 200 { 0 } else { 255 }; 3]))
+            .save(dir.join("d.png")).unwrap();
+        let light = |py| {
+            let got = photo(&dir.join("d.png"), (40.0, 10.0), Fit::Potong, (0.5, py)).unwrap();
+            let img = image::load_from_memory(&got.content).unwrap().to_luma8();
+            img.pixels().map(|p| u64::from(p[0])).sum::<u64>() / u64::from(img.width() * img.height())
+        };
+        assert!(light(0.0) < 40 && light(1.0) > 215);
         export(&design.to_string_lossy(), &out.to_string_lossy(), &t, None).unwrap();
         assert_eq!(lopdf::Document::load(&out).unwrap().get_pages().len(), 3);
         let _ = std::fs::remove_dir_all(dir);
@@ -789,6 +925,29 @@ mod susunan_tests {
         assert_eq!(lopdf::Document::load(&out).unwrap().get_pages().len(), 2);
         assert!(export(&one.to_string_lossy(), &out_name, &t, None).is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn teks_kepanjangan_disesuaikan() {
+        let t = ticket("nama\nx");
+        let long = "Muhammad Abdurrahman Wahid Setiawan Nusantara";
+        let base = Field { size: 10.0, max_w: 40.0, min_size: 3.0, ..t.fields[0].clone() };
+        let limit = 40.0 * MM + 0.01;
+        for over in [Over::Kecil, Over::Gepeng, Over::Baris] {
+            let f = Field { over, max_lines: 3, ..base.clone() };
+            let lay = f.fit_text(long);
+            assert!(!lay.over);
+            assert!(lay.lines.iter().all(|l| f.width(l) * lay.size * lay.stretch <= limit));
+            assert_eq!(lay.lines.join(" "), long);
+        }
+        // pendek: tidak diubah
+        let lay = base.fit_text("Ani");
+        assert!(!lay.shrunk && lay.size == 10.0);
+        // batas paling kecil dihormati dan dilaporkan
+        let lay = Field { min_size: 9.0, ..base.clone() }.fit_text(long);
+        assert!(lay.over && lay.size == 9.0);
+        // tanpa batas: sama seperti dulu
+        assert!(!Field { max_w: 0.0, ..base }.fit_text(long).shrunk);
     }
 
     #[test]

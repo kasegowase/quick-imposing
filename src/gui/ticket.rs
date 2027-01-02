@@ -3,7 +3,7 @@
 use super::*;
 use crate::barcode::{self, Symbology};
 use crate::manual::Fit;
-use crate::ticket::{self as engine, Field, Folder, Kind, Rata, Ticket};
+use crate::ticket::{self as engine, Field, Folder, Kind, Rata, Ticket, Over};
 use std::sync::Arc;
 use crate::fonts;
 
@@ -206,6 +206,20 @@ impl App {
                             }
                         });
                         ui.end_row();
+                        if f.fit == Fit::Potong {
+                            for (label, value) in [
+                                (t("Geser ↔", "Pan ↔"), &mut f.pos.0),
+                                (t("Geser ↕", "Pan ↕"), &mut f.pos.1),
+                            ] {
+                                ui.label(label);
+                                let mut percent = *value * 100.0;
+                                let slider = egui::Slider::new(&mut percent, 0.0..=100.0).suffix("%").fixed_decimals(0);
+                                if ui.add(slider).on_hover_text(t("Bisa juga Ctrl+drag di kotaknya", "Or Ctrl+drag inside the box")).changed() {
+                                    *value = percent / 100.0;
+                                }
+                                ui.end_row();
+                            }
+                        }
                     }
 
                     if !f.is_qr() {
@@ -240,6 +254,37 @@ impl App {
                                 }
                             });
                         ui.end_row();
+                    }
+
+                    if f.kind == Kind::Teks {
+                        ui.label(t("Batasi lebar", "Limit width"));
+                        ui.horizontal(|ui| {
+                            let mut limited = f.max_w > 0.0;
+                            if card_checkbox(ui, ct, &mut limited, "").changed() {
+                                f.max_w = if limited { 40.0 } else { 0.0 };
+                            }
+                            if f.max_w > 0.0 {
+                                ui.add(egui::DragValue::new(&mut f.max_w).speed(0.2).range(5.0..=300.0).suffix(" mm"));
+                            }
+                        });
+                        ui.end_row();
+                        if f.max_w > 0.0 {
+                            ui.label(t("Kepanjangan", "If too long"));
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut f.over, Over::Kecil, t("Kecilkan", "Shrink"));
+                                ui.selectable_value(&mut f.over, Over::Gepeng, t("Gepengkan", "Condense"));
+                                ui.selectable_value(&mut f.over, Over::Baris, t("Turun baris", "Wrap"));
+                            });
+                            ui.end_row();
+                            if f.over == Over::Baris {
+                                ui.label(t("Maks. baris", "Max lines"));
+                                ui.add(egui::DragValue::new(&mut f.max_lines).speed(0.05).range(1..=6));
+                                ui.end_row();
+                            }
+                            ui.label(t("Huruf minimal", "Smallest size"));
+                            ui.add(egui::DragValue::new(&mut f.min_size).speed(0.1).range(3.0..=200.0).suffix(" pt"));
+                            ui.end_row();
+                        }
                     }
 
                     if f.kind == Kind::Teks && !f.lock {
@@ -310,6 +355,16 @@ impl App {
                 let msg = if en { "Photos not found" } else { "Foto tidak ditemukan" };
                 let list: Vec<String> = lost.iter().take(5).map(usize::to_string).collect();
                 ui.label(egui::RichText::new(format!("{msg}: {} ({})", lost.len(), list.join(", "))).size(12.0).color(ct.ac));
+            }
+            let (small, over) = ticket.squeezed();
+            for (rows, msg) in [
+                (over, t("Teks tetap tidak muat di baris", "Text still does not fit in rows")),
+                (small, t("Teks dikecilkan di baris", "Text shrunk in rows")),
+            ] {
+                if !rows.is_empty() {
+                    let list: Vec<String> = rows.iter().take(5).map(usize::to_string).collect();
+                    ui.label(egui::RichText::new(format!("{msg}: {} ({})", rows.len(), list.join(", "))).size(12.0).color(ct.ac));
+                }
             }
             if thin.is_some_and(|m| m < 0.25) {
                 ui.label(egui::RichText::new(t("Barcode terlalu rapat, besarkan.", "Barcode is too dense, make it bigger."))
@@ -513,67 +568,123 @@ impl App {
             }
             let [bx, by, bw, bh] = ticket.bounds(row, i);
             let rect = Rect::from_min_size(pos2(left + bx * ux, top + by * uy), vec2(bw * ux, bh * uy));
-            let handle = Rect::from_center_size(rect.max, vec2(9.0, 9.0));
             let body = ui.interact(rect, egui::Id::new(("field_tiket", i)), egui::Sense::click_and_drag());
-            // pegangan dibuat belakangan supaya menang di pojok
-            let corner = ui.interact(handle, egui::Id::new(("ukuran_tiket", i)), egui::Sense::drag());
+            // teks cuma pojok kanan bawah, QR empat pojok, barcode dan foto empat sisi + empat pojok
+            let f = &ticket.fields[i];
+            let spots: &[(i8, i8)] = if f.kind == Kind::Teks && f.max_w > 0.0 {
+                &[(-1, 0), (1, 0)]
+            } else if f.kind == Kind::Teks {
+                &[(1, 1)]
+            } else if f.is_qr() {
+                &[(-1, -1), (1, -1), (-1, 1), (1, 1)]
+            } else {
+                &[(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
+            };
+            // pegangan dibuat belakangan supaya menang di tepi
+            let handles: Vec<_> = spots.iter().map(|&(hx, hy)| {
+                let at = rect.center() + vec2(f32::from(hx) * rect.width() / 2.0, f32::from(hy) * rect.height() / 2.0);
+                let area = Rect::from_center_size(at, vec2(9.0, 9.0));
+                let id = egui::Id::new(("ukuran_tiket", i, hx, hy));
+                (area, (hx, hy), ui.interact(area, id, egui::Sense::drag()))
+            }).collect();
             let text = ticket.value(row, i);
-            if body.clicked() || body.dragged() || corner.dragged() {
+            let dragged = handles.iter().find(|h| h.2.dragged()).map(|h| (h.1, h.2.drag_delta()));
+            let hovered = handles.iter().find(|h| h.2.hovered()).map(|h| h.1);
+            if body.clicked() || body.dragged() || dragged.is_some() {
                 self.ticket_sel = i;
             }
             let thick = if self.ticket_sel == i { 2.0_f32 } else { 1.0 };
             let f = &mut ticket.fields[i];
-            if corner.dragged() {
-                let d = corner.drag_delta();
-                resize(f, (bw, bh), (d.x / ux, d.y / uy));
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+            let cursor = |side: (i8, i8)| match side {
+                (0, _) => egui::CursorIcon::ResizeVertical,
+                (_, 0) => egui::CursorIcon::ResizeHorizontal,
+                (x, y) if x == y => egui::CursorIcon::ResizeNwSe,
+                _ => egui::CursorIcon::ResizeNeSw,
+            };
+            let panning = f.kind == Kind::Foto && f.fit == Fit::Potong && ui.input(|input| input.modifiers.command);
+            if let Some((side, d)) = dragged {
+                if f.kind == Kind::Teks && f.max_w > 0.0 {
+                    // sisi seberang kotak teks diam
+                    let left = f.x - f.max_w * f.rata.part();
+                    let wide = (f.max_w + f32::from(side.0) * d.x / ux).clamp(5.0, 300.0);
+                    let left = if side.0 < 0 { left + f.max_w - wide } else { left };
+                    (f.x, f.max_w) = (left + wide * f.rata.part(), wide);
+                } else if f.kind == Kind::Teks {
+                    resize(f, (bw, bh), (d.x / ux, d.y / uy));
+                } else {
+                    resize_box(f, side, (d.x / ux, d.y / uy));
+                }
+                ui.ctx().set_cursor_icon(cursor(side));
+            } else if body.dragged() && panning {
+                // foto ikut gerakan mouse: digeser ke bawah berarti bagian atasnya yang terlihat
+                let d = body.drag_delta();
+                f.pos.0 = (f.pos.0 - d.x / ux / f.w).clamp(0.0, 1.0);
+                f.pos.1 = (f.pos.1 - d.y / uy / f.h).clamp(0.0, 1.0);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
             } else if body.dragged() {
                 let d = body.drag_delta();
                 f.x = (f.x + d.x / ux).clamp(0.0, w / MM);
                 f.y = (f.y + d.y / uy).clamp(0.0, h / MM);
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                if f.kind == Kind::Teks {
+                if f.kind == Kind::Teks && f.max_w <= 0.0 {
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, &text,
                         FontId::proportional(rect.height() * 0.9), accent);
                 }
-            } else if corner.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+            } else if let Some(side) = hovered {
+                ui.ctx().set_cursor_icon(cursor(side));
             } else if body.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                ui.ctx().set_cursor_icon(if panning { egui::CursorIcon::Move } else { egui::CursorIcon::Grab });
             }
             ui.painter().rect_stroke(rect, 2.0, Stroke::new(thick, accent));
-            ui.painter().rect_filled(handle, 1.0, accent);
+            for (area, ..) in &handles {
+                ui.painter().rect_filled(area.shrink(1.0), 1.0, accent);
+            }
         }
     }
 }
 
-/// Tarik pojok kanan bawah sejauh (dx, dy) mm; pojok kiri atas tetap di tempat
+/// Tarik sisi / pojok kotak barcode atau foto sejauh (dx, dy) mm; sisi seberangnya diam.
+/// `side`: -1 kiri/atas, 1 kanan/bawah, 0 arah itu tidak ikut berubah.
+fn resize_box(f: &mut Field, (hx, hy): (i8, i8), (dx, dy): (f32, f32)) {
+    let (dx, dy) = (dx * f32::from(hx), dy * f32::from(hy));
+    let old_h = if f.is_qr() { f.w } else { f.h };
+    let left = f.x - f.w * f.rata.part();
+    // pojok yang terkunci (dan QR): gerakan mouse diproyeksikan ke diagonal kotak
+    let k = 1.0 + (dx * f.w + dy * old_h) / (f.w * f.w + old_h * old_h).max(0.01);
+    let (w, h) = if f.is_qr() {
+        let side = (f.w * k).clamp(5.0, 200.0);
+        (side, side)
+    } else if f.lock && hx != 0 && hy != 0 {
+        ((f.w * k).clamp(5.0, 300.0), (f.h * k).clamp(3.0, 200.0))
+    } else {
+        ((f.w + dx).clamp(5.0, 300.0), (f.h + dy).clamp(3.0, 200.0))
+    };
+    let left = if hx < 0 { left + f.w - w } else { left };
+    f.x = left + w * f.rata.part();
+    // y = tepi bawah, jadi hanya bergeser kalau yang ditarik sisi bawah
+    if hy > 0 {
+        f.y += h - old_h;
+    }
+    f.w = w;
+    if !f.is_qr() {
+        f.h = h;
+    }
+}
+
+/// Tarik pojok kanan bawah teks sejauh (dx, dy) mm; pojok kiri atas tetap di tempat
 fn resize(f: &mut Field, (bw, bh): (f32, f32), (dx, dy): (f32, f32)) {
     // saat terkunci, gerakan mouse diproyeksikan ke diagonal kotak
     let k = 1.0 + (dx * bw + dy * bh) / (bw * bw + bh * bh).max(0.01);
-    if f.is_qr() {
-        let side = (f.w * k).clamp(5.0, 200.0);
-        f.x += (side - f.w) * f.rata.part();
-        f.y += side - f.w;
-        f.w = side;
-    } else if f.kind != Kind::Teks {
-        let (w, h) = if f.lock { (f.w * k, f.h * k) } else { (f.w + dx, f.h + dy) };
-        let (w, h) = (w.clamp(5.0, 300.0), h.clamp(3.0, 200.0));
-        f.x += (w - f.w) * f.rata.part();
-        f.y += h - f.h;
-        (f.w, f.h) = (w, h);
+    let tall = if f.lock { k } else { (bh + dy) / bh };
+    let size = (f.size * tall).clamp(3.0, 200.0);
+    let grow = size / f.size;
+    let stretch = if f.lock {
+        f.stretch
     } else {
-        let tall = if f.lock { k } else { (bh + dy) / bh };
-        let size = (f.size * tall).clamp(3.0, 200.0);
-        let grow = size / f.size;
-        let stretch = if f.lock {
-            f.stretch
-        } else {
-            (f.stretch * (bw + dx) / bw / grow).clamp(0.2, 5.0)
-        };
-        let wide = bw * grow * stretch / f.stretch;
-        f.x += (wide - bw) * f.rata.part();
-        f.y += (size - f.size) / MM * 0.8;
-        (f.size, f.stretch) = (size, stretch);
-    }
+        (f.stretch * (bw + dx) / bw / grow).clamp(0.2, 5.0)
+    };
+    let wide = bw * grow * stretch / f.stretch;
+    f.x += (wide - bw) * f.rata.part();
+    f.y += (size - f.size) / MM * 0.8;
+    (f.size, f.stretch) = (size, stretch);
 }
