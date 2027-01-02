@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::barcode::{self, Symbology};
+use crate::manual::Fit;
 use crate::ticket::{self as engine, Field, Folder, Kind, Rata, Ticket};
 use std::sync::Arc;
 use crate::fonts;
@@ -188,6 +189,20 @@ impl App {
                                 f.h = h * f.w / w;
                             } else if f.lock && tall {
                                 f.w = w * f.h / h;
+                            }
+                        });
+                        ui.end_row();
+                    }
+
+                    if f.kind == Kind::Foto {
+                        ui.label(t("Isi kotak", "Fill box"));
+                        ui.horizontal(|ui| {
+                            for (fit, name, hint) in [
+                                (Fit::Muat, t("Muat utuh", "Fit"), t("Seluruh foto, tidak gepeng", "Whole photo, keeps shape")),
+                                (Fit::Tarik, t("Tarik", "Stretch"), t("Ikut kotak, bisa gepeng", "Follows the box, may distort")),
+                                (Fit::Potong, t("Penuhi", "Fill"), t("Penuh, tepinya terpotong", "Fills the box, edges are cut")),
+                            ] {
+                                ui.selectable_value(&mut f.fit, fit, name).on_hover_text(hint);
                             }
                         });
                         ui.end_row();

@@ -17,7 +17,7 @@ pub enum Fit {
     Tarik,
 }
 
-const FITS: [(Fit, &str); 3] = [(Fit::Muat, "muat"), (Fit::Potong, "potong"), (Fit::Tarik, "tarik")];
+pub const FITS: [(Fit, &str); 3] = [(Fit::Muat, "muat"), (Fit::Potong, "potong"), (Fit::Tarik, "tarik")];
 
 /// Pengaturan satu kotak (slot) pada lembar tertentu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

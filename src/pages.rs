@@ -95,6 +95,22 @@ pub fn apply(input: &str, output: &str, op: Op) -> Res<usize> {
     rebuild(input, output, |count| sequence(op, count))
 }
 
+/// Urutan baru setelah halaman terpilih dipindah atau disalin ke depan indeks `at`
+/// (0..=jumlah halaman, dihitung dari urutan lama)
+pub fn reorder(count: usize, selected: &BTreeSet<usize>, at: usize, copy: bool) -> Vec<(usize, i64)> {
+    let at = at.min(count);
+    let kept = |i: &usize| copy || !selected.contains(i);
+    (0..at).filter(kept)
+        .chain(selected.iter().copied().filter(|&i| i < count))
+        .chain((at..count).filter(kept))
+        .map(|i| (i, 0))
+        .collect()
+}
+
+pub fn arrange(input: &str, output: &str, selected: &BTreeSet<usize>, at: usize, copy: bool) -> Res<usize> {
+    rebuild(input, output, |count| Ok(reorder(count, selected, at, copy)))
+}
+
 /// Halaman terpilih (mulai 0) diputar, atau dihapus kalau `degrees` kosong
 pub fn apply_list(input: &str, output: &str, selected: &BTreeSet<usize>, degrees: Option<i64>) -> Res<usize> {
     rebuild(input, output, |count| {
@@ -152,7 +168,7 @@ fn rebuild(input: &str, output: &str,
     tree.set("Kids", kids);
     tree.set("Count", total as i64);
     doc.prune_objects();
-    doc.save(output)?;
+    crate::save(&mut doc, output)?;
     Ok(total)
 }
 
@@ -201,7 +217,7 @@ pub fn crop(input: &str, output: &str, selected: &BTreeSet<usize>, cut: [f32; 4]
             page.remove(key);
         }
     }
-    doc.save(output)?;
+    crate::save(&mut doc, output)?;
     Ok(ids.len())
 }
 
@@ -217,7 +233,7 @@ pub fn blank(output: &str, w: f32, h: f32) -> Res<()> {
     }));
     let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
     doc.trailer.set("Root", catalog);
-    doc.save(output)?;
+    crate::save(&mut doc, output)?;
     Ok(())
 }
 
@@ -257,12 +273,35 @@ pub fn splice(input: &str, output: &str, remove: &BTreeSet<usize>, at: usize, mu
     tree.set("Kids", order.into_iter().map(Object::Reference).collect::<Vec<_>>());
     tree.set("Count", total as i64);
     doc.prune_objects();
-    doc.save(output)?;
+    crate::save(&mut doc, output)?;
     Ok(total)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sisa_prev_dari_file_asal_tidak_ikut_tersimpan() {
+        let path = std::env::temp_dir().join(format!("qi-prev-{}.pdf", std::process::id()));
+        let name = path.to_string_lossy();
+        super::blank(&name, 200.0, 100.0).unwrap();
+        let mut doc = lopdf::Document::load(&path).unwrap();
+        doc.trailer.set("Prev", 938007); // meniru PDF linearized
+        crate::save(&mut doc, &name).unwrap();
+        let back = lopdf::Document::load(&path).unwrap();
+        assert!(back.trailer.get(b"Prev").is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn urutan_pindah_dan_salin() {
+        let sel = std::collections::BTreeSet::from([1, 3]);
+        let pages = |at, copy| super::reorder(5, &sel, at, copy).into_iter().map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!(pages(0, false), [1, 3, 0, 2, 4]);
+        assert_eq!(pages(5, false), [0, 2, 4, 1, 3]);
+        assert_eq!(pages(3, false), [0, 2, 1, 3, 4]);
+        assert_eq!(pages(2, true), [0, 1, 1, 3, 2, 3, 4]);
+    }
+
     use super::*;
 
     fn pages(op: Op, count: usize) -> Vec<usize> {

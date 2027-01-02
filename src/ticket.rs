@@ -1,5 +1,6 @@
 //! Data merge: satu desain + data CSV = satu halaman per baris
 use crate::barcode::{self, Shape, Symbology};
+use crate::manual::{Fit, FITS};
 use crate::fonts::SysFont;
 use crate::images::{is_image, jpeg_info};
 use crate::{open_doc, to_xobject, write, Res, Sheet, MM};
@@ -92,6 +93,7 @@ pub struct Field {
     pub stretch: f32, // lebar huruf, 1.0 = asli
     pub kind: Kind,
     pub back: bool, // dicetak di halaman belakang (desain 2 halaman)
+    pub fit: Fit,   // cara foto mengisi kotaknya
     pub code: Symbology, // jenis barcode
     pub w: f32,      // lebar barcode atau foto (mm)
     pub h: f32,      // tinggi (mm); y = tepi bawah
@@ -113,7 +115,7 @@ impl Ticket {
             let kept = old.and_then(|o| o.table.head.iter().position(|n| n == name).map(|i| o.fields[i].clone()));
             kept.unwrap_or_else(|| {
                 let text = Field { on: true, x: w / 2.0, y: 0.0, size: 10.0, font: 0, custom: None, rata: Rata::Tengah, lock: true,
-                    stretch: 1.0, back: false, kind: Kind::Teks, code: Symbology::Code128, w: (w * 0.6).min(40.0), h: 10.0, label: true };
+                    stretch: 1.0, back: false, fit: Fit::Muat, kind: Kind::Teks, code: Symbology::Code128, w: (w * 0.6).min(40.0), h: 10.0, label: true };
                 if name.eq_ignore_ascii_case("foto") {
                     return Field { kind: Kind::Foto, x: w * 0.18, y: h - 4.0, w: 20.0, h: 25.0, ..text };
                 }
@@ -228,6 +230,7 @@ impl Ticket {
             "system_font": f.custom.as_ref().map(|c| c.name.as_str()),
             "align": RATAS.iter().find(|r| r.0 == f.rata).map(|r| r.1),
             "lock": f.lock,
+            "fit": FITS.iter().find(|x| x.0 == f.fit).map(|x| x.1),
             "stretch": f.stretch,
             "label": f.label,
         })).collect();
@@ -266,6 +269,8 @@ impl Ticket {
             // file lama belum menyimpan sisi: depan
             f.back = v["side"].as_str() == Some("belakang");
             f.lock = flag("lock", f.lock);
+            // file lama belum menyimpan cara isi foto: muat utuh
+            f.fit = FITS.iter().find(|x| v["fit"].as_str() == Some(x.1)).map_or(Fit::Muat, |x| x.0);
             f.label = flag("label", f.label);
             f.x = num("x", f.x);
             f.y = num("y", f.y);
@@ -456,7 +461,7 @@ pub fn width(text: &str, font: usize) -> f32 {
 }
 
 /// Putar sesuai EXIF, potong tengah seukuran kotak, kecilkan ke 300 dpi, simpan JPEG
-fn photo(path: &Path, (w, h): (f32, f32)) -> Res<Stream> {
+fn photo(path: &Path, (w, h): (f32, f32), fit: Fit) -> Res<Stream> {
     let data = std::fs::read(path)?;
     let turn = jpeg_info(&data).map_or(1, |i| i.5);
     let mut img = image::load_from_memory(&data)?;
@@ -470,13 +475,22 @@ fn photo(path: &Path, (w, h): (f32, f32)) -> Res<Stream> {
         8 => img.rotate270(),
         _ => img,
     };
-    let (iw, ih) = (img.width() as f32, img.height() as f32);
-    let (cw, ch) = if iw / ih > w / h { (ih * w / h, ih) } else { (iw, iw * h / w) };
-    let (cw, ch) = ((cw.round() as u32).max(1), (ch.round() as u32).max(1));
-    let mut img = img.crop_imm((img.width() - cw.min(img.width())) / 2, (img.height() - ch.min(img.height())) / 2, cw, ch);
-    let (tw, th) = ((w / 25.4 * 300.0).round() as u32, (h / 25.4 * 300.0).round() as u32);
-    if img.width() > tw {
-        img = img.resize_exact(tw.max(1), th.max(1), FilterType::Lanczos3);
+    // ukuran kotak dalam piksel pada 300 dpi; foto hanya diperkecil, tidak diperbesar
+    let (tw, th) = (((w / 25.4 * 300.0).round() as u32).max(1), ((h / 25.4 * 300.0).round() as u32).max(1));
+    if fit == Fit::Potong {
+        let (iw, ih) = (img.width() as f32, img.height() as f32);
+        let (cw, ch) = if iw / ih > w / h { (ih * w / h, ih) } else { (iw, iw * h / w) };
+        let (cw, ch) = ((cw.round() as u32).max(1), (ch.round() as u32).max(1));
+        img = img.crop_imm((img.width() - cw.min(img.width())) / 2, (img.height() - ch.min(img.height())) / 2, cw, ch);
+        if img.width() > tw {
+            img = img.resize_exact(tw, th, FilterType::Lanczos3);
+        }
+    } else if img.width() > tw || img.height() > th {
+        img = if fit == Fit::Muat {
+            img.resize(tw, th, FilterType::Lanczos3)
+        } else {
+            img.resize_exact(img.width().min(tw), img.height().min(th), FilterType::Lanczos3)
+        };
     }
     // bagian transparan jadi putih
     let rgba = img.to_rgba8();
@@ -544,7 +558,7 @@ pub fn export(design: &str, output: &str, t: &Ticket, only: Option<usize>) -> Re
     }
     let mut sheets = Vec::new();
     // foto yang sama dengan ukuran sama cukup disimpan sekali
-    let mut saved: HashMap<(PathBuf, u32, u32), ObjectId> = HashMap::new();
+    let mut saved: HashMap<(PathBuf, u32, u32, &str), (ObjectId, f32, f32)> = HashMap::new();
     for row in rows {
         // urutan hasil: depan, belakang, depan, belakang, ...
         for (side, page) in pages.iter().enumerate() {
@@ -559,16 +573,19 @@ pub fn export(design: &str, output: &str, t: &Ticket, only: Option<usize>) -> Re
                 let [left, _, wide, _] = t.bounds(row, col);
                 let (left, wide, y) = (left * MM, wide * MM, page.h - f.y * MM);
                 if f.kind == Kind::Foto {
-                    let (x, tall) = (left, f.h * MM);
-                    let key = t.folder.find(&text).map(|p| (p.clone(), f.w.to_bits(), f.h.to_bits()));
-                    let id = match key {
+                    let tall = f.h * MM;
+                    let how = FITS.iter().find(|x| x.0 == f.fit).map_or("", |x| x.1);
+                    let key = t.folder.find(&text).map(|p| (p.clone(), f.w.to_bits(), f.h.to_bits(), how));
+                    let found = match key {
                         Some(key) => match saved.get(&key) {
-                            Some(&id) => Some(id),
-                            None => match photo(&key.0, (f.w, f.h)) {
+                            Some(&known) => Some(known),
+                            None => match photo(&key.0, (f.w, f.h), f.fit) {
                                 Ok(stream) => {
-                                    let id = doc.add_object(stream);
-                                    saved.insert(key, id);
-                                    Some(id)
+                                    let px = |k: &[u8]| stream.dict.get(k).and_then(Object::as_i64).unwrap_or(1) as f32;
+                                    let (iw, ih) = (px(b"Width"), px(b"Height"));
+                                    let known = (doc.add_object(stream), iw, ih);
+                                    saved.insert(key, known);
+                                    Some(known)
                                 }
                                 Err(e) if only.is_none() => return Err(format!("foto {text}: {e}").into()),
                                 Err(_) => None,
@@ -576,14 +593,22 @@ pub fn export(design: &str, output: &str, t: &Ticket, only: Option<usize>) -> Re
                         },
                         None => None,
                     };
-                    match id {
-                        Some(id) => {
+                    match found {
+                        Some((id, iw, ih)) => {
+                            // muat utuh: bentuk foto dipertahankan, ditaruh di tengah kotak
+                            let (dw, dh) = if f.fit == Fit::Muat {
+                                let k = (wide / iw).min(tall / ih);
+                                (iw * k, ih * k)
+                            } else {
+                                (wide, tall)
+                            };
+                            let (x, low) = (left + (wide - dw) / 2.0, y + (tall - dh) / 2.0);
                             let name = format!("I{}", id.0);
-                            ops += &format!("q {wide} 0 0 {tall} {x} {y} cm /{name} Do Q\n");
+                            ops += &format!("q {dw} 0 0 {dh} {x} {low} cm /{name} Do Q\n");
                             images.set(name, id);
                         }
                         // cuma bisa terjadi di preview: kotak abu-abu
-                        None => ops += &format!("0 0 0 0.15 k {x} {y} {wide} {tall} re f\n"),
+                        None => ops += &format!("0 0 0 0.15 k {left} {y} {wide} {tall} re f\n"),
                     }
                     continue;
                 }
@@ -706,9 +731,12 @@ mod tests {
         }
         t.folder = Arc::new(Folder::scan(&dir));
         assert!(t.missing().is_empty());
-        let cut = photo(&dir.join("a.jpg"), (20.0, 25.0)).unwrap();
-        let side = |k: &[u8]| cut.dict.get(k).unwrap().as_i64().unwrap();
-        assert_eq!((side(b"Width"), side(b"Height")), (236, 295));
+        // foto 600 x 400 di kotak 20 x 25 mm
+        for (fit, want) in [(Fit::Potong, (236, 295)), (Fit::Tarik, (236, 295)), (Fit::Muat, (236, 157))] {
+            let got = photo(&dir.join("a.jpg"), (20.0, 25.0), fit).unwrap();
+            let side = |k: &[u8]| got.dict.get(k).unwrap().as_i64().unwrap();
+            assert_eq!((side(b"Width"), side(b"Height")), want);
+        }
         export(&design.to_string_lossy(), &out.to_string_lossy(), &t, None).unwrap();
         assert_eq!(lopdf::Document::load(&out).unwrap().get_pages().len(), 3);
         let _ = std::fs::remove_dir_all(dir);

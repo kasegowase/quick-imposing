@@ -84,6 +84,12 @@ pub(super) fn seg<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, items: 
                 ui.spacing_mut().item_spacing.x = gap;
                 ui.spacing_mut().button_padding.x = if compact { 2.0 } else { 4.0 };
                 let each = ((width - 2.0 * pad - gap * (n - 1.0)) / n).max(20.0);
+                // label terpanjang harus muat, kalau tidak tombolnya melebar dan kartunya ikut nabrak
+                let widest = items.iter()
+                    .map(|&(_, l)| ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(font), Color32::WHITE).size().x)
+                    .fold(1.0_f32, f32::max);
+                let room = each - 2.0 * ui.spacing().button_padding.x - 1.0;
+                let font = (font * (room / widest).min(1.0)).max(7.0);
                 for &(item, label) in items {
                     let on = *value == item;
                     let color = if on { ui.visuals().selection.stroke.color } else { ui.visuals().widgets.inactive.fg_stroke.color };

@@ -148,7 +148,7 @@ impl App {
                     egui::Grid::new("bleed_grid").num_columns(2).show(ui, |ui| {
                         changed |= mm(ui, "Bleed", &mut self.o.bleed, 0.0, 20.0);
                     });
-                    let (file, grow) = (self.t("Sudah ada di file", "Already in file"), self.t("Perbesar", "Enlarge"));
+                    let (file, grow) = (self.t("Dari file", "From file"), self.t("Perbesar", "Enlarge"));
                     let mut source = if self.o.mirror { 2 } else if self.o.make_bleed { 1 } else { 0 };
                     if seg(ui, &mut source, &[(0, file), (1, grow), (2, "Mirror")]) {
                         self.o.make_bleed = source == 1;

@@ -638,15 +638,22 @@ fn write(mut doc: Document, sheets: Vec<Sheet>, w: f32, h: f32, path: &str) -> R
         }
     }
     let catalog = doc.add_object(catalog);
-    // sisa daftar isi file asal: kalau ikut tersimpan, hasilnya dianggap rusak
-    for key in ["Prev", "XRefStm", "Type", "W", "Index", "Filter", "DecodeParms", "Length"] {
-        doc.trailer.remove(key.as_bytes());
-    }
     doc.trailer.set("Root", catalog);
     doc.prune_objects();
     doc.compress();
-    doc.save(path)?;
+    save(&mut doc, path)?;
     println!("Selesai: {count} halaman -> {path}");
+    Ok(())
+}
+
+/// Simpan PDF hasil olahan. Semua yang menyimpan dokumen hasil `load` harus lewat sini.
+fn save(doc: &mut Document, path: &str) -> Res<()> {
+    // sisa daftar isi file asal (mis. PDF "Fast Web View" dari Illustrator): kalau ikut
+    // tersimpan, /Prev menunjuk ke tempat yang salah dan hasilnya dianggap rusak
+    for key in ["Prev", "XRefStm", "Type", "W", "Index", "Filter", "DecodeParms", "Length"] {
+        doc.trailer.remove(key.as_bytes());
+    }
+    doc.save(path)?;
     Ok(())
 }
 

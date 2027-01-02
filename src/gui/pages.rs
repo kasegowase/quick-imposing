@@ -6,6 +6,26 @@ use crate::pages::{Op, Range};
 #[derive(Clone, Copy)]
 pub(super) enum PageAction {
     InsertFile, InsertBlank, Extract, Replace, Delete, Rotate(i64), Crop, Cut, Copy, Paste, Revert,
+    /// halaman terpilih ditarik ke depan indeks ini; true = disalin
+    Drop(usize, bool),
+    Undo,
+}
+
+/// Tarikan yang sedang berlangsung di filmstrip
+pub(super) enum FilmDrag {
+    Pages,
+    /// kotak blok: titik awal (tinggi dalam isi filmstrip) dan pilihan sebelumnya
+    Select { start: f32, base: std::collections::BTreeSet<usize> },
+}
+
+/// Keadaan sebelum satu perubahan halaman
+struct Undo {
+    before: PathBuf,
+    after: PathBuf,
+    edited_from: Option<PathBuf>,
+    numbered_from: Option<PathBuf>,
+    temp: bool, // `before` adalah file sementara bernomor / data merge
+    ticket: bool,
 }
 
 struct Pick {
@@ -43,11 +63,13 @@ pub(super) struct PageTools {
     after: usize,
     angle: usize,
     seq: u64,
+    pub(super) drag: Option<FilmDrag>,
+    history: Vec<Undo>,
 }
 
 impl Default for PageTools {
     fn default() -> Self {
-        Self { menu: None, sub: None, crop: None, pick: None, clip: None, open: false, tab: 0, scope: 0, from: 1, to: 1, parity: 0, copies: 2, collate: true, dest: 0, after: 1, angle: 0, seq: 0 }
+        Self { menu: None, sub: None, crop: None, pick: None, clip: None, open: false, tab: 0, scope: 0, from: 1, to: 1, parity: 0, copies: 2, collate: true, dest: 0, after: 1, angle: 0, seq: 0, drag: None, history: Vec::new() }
     }
 }
 
@@ -65,10 +87,52 @@ impl PageTools {
 impl App {
     /// Buang hasil Page tools dan buka lagi file aslinya
     fn pages_revert(&mut self) {
+        if self.edited_from.is_none() {
+            return;
+        }
+        let Some(before) = self.snapshot() else { return };
         if let Some(path) = self.edited_from.take() {
             self.manual_clear();
-            self.load_file(path);
+            self.load_file(path.clone());
+            self.remember(before, path);
         }
+    }
+
+    /// Catat keadaan sekarang sebelum diubah; file sementaranya jangan sampai terhapus
+    fn snapshot(&mut self) -> Option<Undo> {
+        let before = self.input.clone()?;
+        if self.pt.history.last().is_some_and(|u| u.after != before) {
+            self.pt.history.clear(); // file sudah diganti lewat jalan lain
+        }
+        let temp = self.numbered_tmp.as_ref() == Some(&before);
+        if temp {
+            self.numbered_tmp = None;
+        }
+        Some(Undo { before, after: PathBuf::new(), edited_from: self.edited_from.clone(),
+            numbered_from: self.numbered_from.clone(), temp, ticket: self.ticket_applied })
+    }
+
+    fn remember(&mut self, mut undo: Undo, after: PathBuf) {
+        undo.after = after;
+        self.pt.history.push(undo);
+        if self.pt.history.len() > 50 {
+            self.pt.history.remove(0);
+        }
+    }
+
+    fn pages_undo(&mut self) {
+        let Some(u) = self.pt.history.pop().filter(|u| self.input.as_ref() == Some(&u.after)) else {
+            self.pt.history.clear();
+            self.status = self.t("Tidak ada yang bisa dibatalkan", "Nothing to undo").into();
+            return;
+        };
+        self.manual_clear();
+        self.load_file(u.before.clone());
+        self.edited_from = u.edited_from;
+        self.numbered_from = u.numbered_from;
+        self.numbered_tmp = u.temp.then_some(u.before);
+        self.ticket_applied = u.ticket;
+        self.status = self.t("Perubahan halaman dibatalkan", "Page change undone").into();
     }
 
     fn pages_apply(&mut self, op: Op) {
@@ -164,6 +228,21 @@ impl App {
             PageAction::Delete => self.pages_selected(&selected, None),
             PageAction::Rotate(degrees) => self.pages_selected(&selected, Some(degrees)),
             PageAction::Revert => self.pages_revert(),
+            PageAction::Undo => self.pages_undo(),
+            PageAction::Drop(at, copy) => {
+                let order = crate::pages::reorder(total, &selected, at, copy);
+                if order.iter().map(|p| p.0).eq(0..total) {
+                    return; // dijatuhkan di tempat semula
+                }
+                let old = self.input.clone();
+                self.pages_commit(false, |input, output| crate::pages::arrange(input, output, &selected, at, copy));
+                if self.input != old {
+                    // pilihan ikut ke tempat barunya
+                    let start = if copy { at } else { at - selected.range(..at).count() };
+                    self.sel = (start..start + selected.len()).collect();
+                    (self.anchor, self.sheet) = (start, start);
+                }
+            }
             PageAction::Crop => {
                 if !selected.contains(&self.sheet) {
                     self.sheet = first;
@@ -401,10 +480,14 @@ impl App {
             .and_then(|_| run(&input.to_string_lossy(), &output.to_string_lossy()).map_err(|e| e.to_string()));
         match result {
             Ok(total) => {
+                let before = self.snapshot();
                 if !keep_edits {
                     self.manual_clear();
                 }
-                self.load_file(output);
+                self.load_file(output.clone());
+                if let Some(before) = before {
+                    self.remember(before, output);
+                }
                 self.edited_from = Some(original);
                 self.status = format!("OK: {total} {}", self.t("halaman", "pages"));
             }

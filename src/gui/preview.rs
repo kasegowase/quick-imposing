@@ -282,14 +282,30 @@ impl App {
         let mut action = None;
         let panel = side.show(ctx, |ui| {
                 let pad_x = if compact { 3.0 } else { 6.0 };
-                let width = (ui.available_width() - if compact { 10.0 } else { 28.0 }).max(24.0);
+                // sisi kiri-kanan dibiarkan kosong untuk memulai blok pilihan
+                let width = (ui.available_width() - if compact { 18.0 } else { 40.0 }).max(24.0);
                 let height = width * p.h / p.w;
                 let row = height + if compact { 20.0 } else { 26.0 };
                 ui.add_space(if compact { 3.0 } else { 6.0 });
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row, count, |ui, rows| {
+                // tarikan dipakai untuk memindah dan memblok, bukan menggulung
+                let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]).drag_to_scroll(!pickable);
+                scroll.show_rows(ui, row, count, |ui, rows| {
+                    let pitch = row + ui.spacing().item_spacing.y;
+                    let top = ui.max_rect().top() - rows.start as f32 * pitch; // posisi baris pertama
+                    let view = ui.clip_rect();
+                    let (origin, keys) = ui.input(|i| (i.pointer.press_origin(), i.modifiers));
+                    let mut box_start = None;
+                    if pickable {
+                        // di bawah baris-barisnya, jadi hanya kena di area kosong
+                        let empty = ui.interact(view, egui::Id::new("film_kosong"), egui::Sense::drag());
+                        if empty.drag_started_by(egui::PointerButton::Primary) {
+                            box_start = origin;
+                        }
+                    }
                     for n in rows {
                         let index = (n * unit).min(total - 1);
-                        let (area, click) = ui.allocate_exact_size(vec2(ui.available_width(), row), egui::Sense::click());
+                        let sense = if pickable { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+                        let (area, click) = ui.allocate_exact_size(vec2(ui.available_width(), row), sense);
                         let image = Rect::from_min_size(pos2(area.center().x - width / 2.0, area.top() + 3.0), vec2(width, height));
                         let visuals = ui.visuals();
                         let border = if self.sheet / unit == n || (pickable && self.sel.contains(&index)) {
@@ -342,6 +358,17 @@ impl App {
                             }
                             self.sheet = index;
                         }
+                        if pickable && click.drag_started_by(egui::PointerButton::Primary) {
+                            if origin.is_some_and(|p| image.expand(3.0).contains(p)) {
+                                if !self.sel.contains(&index) {
+                                    self.sel = [index].into();
+                                    self.anchor = index;
+                                }
+                                self.pt.drag = Some(pages::FilmDrag::Pages);
+                            } else {
+                                box_start = origin;
+                            }
+                        }
                         if pickable {
                             // klik kanan di luar blok = pilih halaman itu saja
                             if click.secondary_clicked() && !self.sel.contains(&index) {
@@ -352,6 +379,64 @@ impl App {
                                 self.pt.menu = click.interact_pointer_pos();
                             }
                         }
+                    }
+                    if let Some(p) = box_start {
+                        let base = if keys.command { self.sel.clone() } else { Default::default() };
+                        self.pt.drag = Some(pages::FilmDrag::Select { start: p.y - top, base });
+                    }
+                    let (pos, down, cancel) = ui.input(|i| {
+                        (i.pointer.latest_pos(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape))
+                    });
+                    let (Some(drag), Some(pos)) = (self.pt.drag.take().filter(|_| pickable && !cancel), pos) else { return };
+                    // gulung sendiri kalau tarikan mendekati tepi atas / bawah
+                    if down && view.x_range().contains(pos.x) {
+                        let step = if pos.y < view.top() + 28.0 { 9.0 } else if pos.y > view.bottom() - 28.0 { -9.0 } else { 0.0 };
+                        if step != 0.0 {
+                            ui.scroll_with_delta(vec2(0.0, step));
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    let accent = ui.visuals().selection.bg_fill;
+                    // `view` sedikit lebih lebar dari kotak filmstrip, jadi gambarnya pakai batas isi
+                    let inner = ui.max_rect().x_range();
+                    let inner = egui::Rangef::new(inner.min + 4.0, inner.max - 4.0);
+                    match &drag {
+                        pages::FilmDrag::Select { start, base } => {
+                            let now = pos.y - top;
+                            let (a, b) = (start.min(now), start.max(now));
+                            self.sel = base.clone();
+                            self.sel.extend((0..count).filter(|&n| {
+                                let y = n as f32 * pitch;
+                                y < b && y + row > a
+                            }));
+                            self.anchor = self.sel.first().copied().unwrap_or(0);
+                            let y = |v: f32| (top + v).clamp(view.top() + 4.0, view.bottom() - 4.0);
+                            let area = Rect::from_x_y_ranges(inner, y(a)..=y(b));
+                            ui.painter().rect(area, 3.0, accent.gamma_multiply(0.15), Stroke::new(1.0_f32, accent));
+                        }
+                        pages::FilmDrag::Pages => {
+                            // disisipkan sebelum baris pertama yang tengahnya di bawah penunjuk
+                            let at = ((pos.y - top - row / 2.0) / pitch).ceil().clamp(0.0, count as f32) as usize;
+                            let copy = keys.alt || keys.command;
+                            let moved = origin.map_or(true, |o| o.distance(pos) > 6.0);
+                            if down {
+                                if view.x_range().contains(pos.x) {
+                                    let y = (top + at as f32 * pitch - 2.0).clamp(view.top() + 2.0, view.bottom() - 2.0);
+                                    ui.painter().hline(inner, y, Stroke::new(3.0_f32, accent));
+                                }
+                                let word = if copy { self.t("Salin", "Copy") } else { self.t("Pindah", "Move") };
+                                let tip = format!("{word} {} {}", self.sel.len(), self.t("hal.", "pages"));
+                                let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("film_tarik"));
+                                ui.ctx().layer_painter(layer).text(pos + vec2(-10.0, 14.0), Align2::RIGHT_TOP, tip,
+                                    FontId::proportional(12.0), ui.visuals().text_color());
+                                ui.ctx().set_cursor_icon(if copy { egui::CursorIcon::Copy } else { egui::CursorIcon::Grabbing });
+                            } else if moved && view.x_range().contains(pos.x) {
+                                action = Some(pages::PageAction::Drop(at, copy));
+                            }
+                        }
+                    }
+                    if down {
+                        self.pt.drag = Some(drag);
                     }
                 });
             });
@@ -368,6 +453,8 @@ impl App {
                         egui::Event::Copy => action = Some(pages::PageAction::Copy),
                         egui::Event::Cut => action = Some(pages::PageAction::Cut),
                         egui::Event::Paste(_) if self.pt.can_paste() => action = Some(pages::PageAction::Paste),
+                        egui::Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. }
+                            if modifiers.command && !modifiers.shift => action = Some(pages::PageAction::Undo),
                         _ => {}
                     }
                 }
